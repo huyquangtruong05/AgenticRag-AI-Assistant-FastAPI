@@ -1,5 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -26,7 +27,7 @@
             --success-bg: #ecfdf5;
             --error: #dc2626;
             --error-bg: #fef2f2;
-            --shadow: 0 1px 3px rgba(0,0,0,0.1);
+            --shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
             --radius: 8px;
         }
 
@@ -45,7 +46,7 @@
                 --success-bg: #064e3b;
                 --error: #ef4444;
                 --error-bg: #7f1d1d;
-                --shadow: 0 1px 3px rgba(0,0,0,0.3);
+                --shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
             }
         }
 
@@ -234,8 +235,13 @@
             animation: bounce 1.4s infinite;
         }
 
-        .typing-dots span:nth-child(2) { animation-delay: 0.2s; }
-        .typing-dots span:nth-child(3) { animation-delay: 0.4s; }
+        .typing-dots span:nth-child(2) {
+            animation-delay: 0.2s;
+        }
+
+        .typing-dots span:nth-child(3) {
+            animation-delay: 0.4s;
+        }
 
         .chat-input {
             padding: 16px 24px;
@@ -491,20 +497,30 @@
         }
 
         @keyframes bounce {
-            0%, 60%, 100% { transform: translateY(0); }
-            30% { transform: translateY(-4px); }
+
+            0%,
+            60%,
+            100% {
+                transform: translateY(0);
+            }
+
+            30% {
+                transform: translateY(-4px);
+            }
         }
 
         @media (max-width: 900px) {
             .app {
                 grid-template-columns: 1fr;
             }
+
             .sidebar {
                 display: none;
             }
         }
     </style>
 </head>
+
 <body>
     <div class="app">
         <div class="chat">
@@ -515,18 +531,20 @@
                     <button class="clear-btn" onclick="clearChat()">Clear</button>
                 </div>
             </div>
-            
+
             <div class="messages" id="messages">
                 <div class="message bot">
                     <div class="avatar">A</div>
                     <div class="bubble">
-                        <strong>Welcome!</strong> I can answer questions and take actions like scheduling meetings or sending emails.
+                        <strong>Welcome!</strong> I can answer questions and take actions like scheduling meetings or
+                        sending emails.
                         <br><br>
-                        <span style="color: var(--text-muted)">Try: "Schedule a consultation with john@example.com for tomorrow at 2pm"</span>
+                        <span style="color: var(--text-muted)">Try: "Schedule a consultation with john@example.com for
+                            tomorrow at 2pm"</span>
                     </div>
                 </div>
             </div>
-            
+
             <div class="typing" id="typing">
                 <div class="typing-dots">
                     <span></span>
@@ -534,7 +552,7 @@
                     <span></span>
                 </div>
             </div>
-            
+
             <div class="chat-input">
                 <input type="text" id="messageInput" placeholder="Type your message..." maxlength="500">
                 <button onclick="sendMessage()" id="sendBtn">Send</button>
@@ -556,7 +574,8 @@
             <div class="tab-content" id="docsTab">
                 <div class="info-box">
                     <h3>What is this?</h3>
-                    <p>These documents form the AI's knowledge base. When you ask a question, the AI searches these to find relevant information.</p>
+                    <p>These documents form the AI's knowledge base. When you ask a question, the AI searches these to
+                        find relevant information.</p>
                     <ul>
                         <li>Edit text to update knowledge</li>
                         <li>Click Save to update the database</li>
@@ -568,9 +587,10 @@
             <div class="tab-content" id="aboutTab" style="display: none;">
                 <div class="info-box">
                     <h3>Agentic RAG</h3>
-                    <p>This combines RAG (Retrieval-Augmented Generation) with Tool Calling to create an AI that can both answer questions AND take actions.</p>
+                    <p>This combines RAG (Retrieval-Augmented Generation) with Tool Calling to create an AI that can
+                        both answer questions AND take actions.</p>
                 </div>
-                
+
                 <div class="info-box">
                     <h3>How It Works</h3>
                     <p><strong>1.</strong> Retrieve relevant context from knowledge base</p>
@@ -585,9 +605,11 @@
                     <ul>
                         <li><a href="https://supabase.com" target="_blank">Supabase</a> - Vector database</li>
                         <li><a href="https://platform.openai.com" target="_blank">OpenAI</a> - LLM & embeddings</li>
-                        <li><a href="https://console.cloud.google.com" target="_blank">Google Cloud</a> - Calendar & Gmail</li>
+                        <li><a href="https://console.cloud.google.com" target="_blank">Google Cloud</a> - Calendar &
+                            Gmail</li>
                     </ul>
-                    <p style="margin-top: 10px;">See the <a href="https://github.com/ShenSeanChen/yt-agentic-rag" target="_blank">README</a> for full instructions.</p>
+                    <p style="margin-top: 10px;">See the <a href="https://github.com/ShenSeanChen/yt-agentic-rag"
+                            target="_blank">README</a> for full instructions.</p>
                 </div>
             </div>
 
@@ -600,7 +622,7 @@
                     </div>
                     <div class="setting-row">
                         <span class="setting-label">Chat Model</span>
-                        <span class="setting-value">gpt-4o</span>
+                        <span class="setting-value">gpt-oss-120b</span>
                     </div>
                     <div class="setting-row">
                         <span class="setting-label">Vector DB</span>
@@ -765,12 +787,12 @@
         function addMessage(content, isUser, citations = [], toolCalls = [], toolResults = []) {
             const div = document.createElement('div');
             div.className = `message ${isUser ? 'user' : 'bot'}`;
-            
+
             const formatted = isUser ? content : formatMessage(content, toolCalls, toolResults);
-            const sources = (!isUser && citations.length) 
-                ? `<div class="sources">Sources: ${[...new Set(citations.map(c => c.replace(/#\d+$/, '')))].join(', ')}</div>` 
+            const sources = (!isUser && citations.length)
+                ? `<div class="sources">Sources: ${[...new Set(citations.map(c => c.replace(/#\d+$/, '')))].join(', ')}</div>`
                 : '';
-            
+
             div.innerHTML = `
                 <div class="avatar">${isUser ? 'U' : 'A'}</div>
                 <div class="bubble">${formatted}${sources}</div>
@@ -828,4 +850,5 @@
         }
     </script>
 </body>
+
 </html>

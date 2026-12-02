@@ -41,8 +41,8 @@ class Settings(BaseSettings):
     # =========================================================================
     # AI Provider Configuration
     # =========================================================================
-    ai_provider: Literal["openai", "anthropic"] = Field(
-        default="openai", 
+    ai_provider: Literal["openai", "anthropic", "groq"] = Field(
+        default="groq", 
         env="AI_PROVIDER"
     )
     
@@ -62,6 +62,17 @@ class Settings(BaseSettings):
     anthropic_chat_model: str = Field(
         default="claude-3-5-sonnet-20240620", 
         env="ANTHROPIC_CHAT_MODEL"
+    )
+
+    # Groq Configuration
+    groq_api_key: str = Field(
+        default="",
+        env="GROQ_API_KEY"
+    )
+
+    groq_chat_model: str = Field(
+        default="openai/gpt-oss-120b",
+        env="GROQ_CHAT_MODEL"
     )
     
     # =========================================================================

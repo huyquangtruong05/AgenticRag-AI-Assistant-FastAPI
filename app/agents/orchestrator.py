@@ -53,13 +53,34 @@ class AgentService:
         self.provider = settings.ai_provider
         
         if self.provider == "openai":
-            self.client = openai.OpenAI(api_key=settings.openai_api_key)
+            self.client = openai.OpenAI(
+                api_key=settings.openai_api_key
+            )
             self.model = settings.openai_chat_model
+
+        elif self.provider == "groq":
+            if not settings.groq_api_key:
+                raise ValueError(
+                    "GROQ_API_KEY is missing in the .env file."
+                )
+
+            self.client = openai.OpenAI(
+                api_key=settings.groq_api_key,
+                base_url="https://api.groq.com/openai/v1"
+            )
+
+            self.model = settings.groq_chat_model
+
         elif self.provider == "anthropic":
-            self.client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+            self.client = anthropic.Anthropic(
+                api_key=settings.anthropic_api_key
+            )
             self.model = settings.anthropic_chat_model
+
         else:
-            raise ValueError(f"Unsupported AI provider: {self.provider}")
+            raise ValueError(
+                f"Unsupported AI provider: {self.provider}"
+            )
         
         logger.info(
             f"Agent service initialized with {self.provider} ({self.model})"
@@ -348,12 +369,14 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
         Returns:
             Dict with 'content' and optional 'tool_calls'
         """
-        if self.provider == "openai":
+        if self.provider in ("openai", "groq"):
             return await self._call_openai(messages)
         elif self.provider == "anthropic":
             return await self._call_anthropic(messages)
         else:
-            raise ValueError(f"Unsupported provider: {self.provider}")
+            raise ValueError(
+                f"Unsupported provider: {self.provider}"
+            )
     
     async def _call_openai(
         self, 

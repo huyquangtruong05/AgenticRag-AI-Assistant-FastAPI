@@ -1,5 +1,4 @@
--- Copyright 2024
--- Directory: yt-agentic-rag/sql/init_supabase.sql
+-- Directory: fastapi-agentic-rag/sql/init_supabase.sql
 -- 
 -- Complete Supabase Database Setup for RAG Application
 -- Run this script on a FRESH Supabase project

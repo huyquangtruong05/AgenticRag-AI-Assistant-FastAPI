@@ -22,15 +22,52 @@ class ChatService:
     def __init__(self):
         """Initialize chat clients based on configuration."""
         self.provider = settings.ai_provider
-        
+
         if self.provider == "openai":
-            self.client = openai.OpenAI(api_key=settings.openai_api_key)
+            self.client = openai.OpenAI(
+                api_key=settings.openai_api_key
+            )
             self.model = settings.openai_chat_model
+
+        elif self.provider == "groq":
+            if not settings.groq_api_key:
+                raise ValueError(
+                    "GROQ_API_KEY is missing in the .env file."
+                )
+
+            self.client = openai.OpenAI(
+                api_key=settings.groq_api_key,
+                base_url="https://api.groq.com/openai/v1"
+            )
+
+            self.model = settings.groq_chat_model
+
         elif self.provider == "anthropic":
-            self.client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+            self.client = anthropic.Anthropic(
+                api_key=settings.anthropic_api_key
+            )
             self.model = settings.anthropic_chat_model
+
         else:
-            raise ValueError(f"Unsupported AI provider: {self.provider}")
+            raise ValueError(
+                f"Unsupported AI provider: {self.provider}"
+            )
+                
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
         
         logger.info(f"Initialized chat service with {self.provider} ({self.model})")
     
@@ -72,7 +109,7 @@ class ChatService:
                         Please provide an answer based on the context above, including appropriate citations."""
 
         try:
-            if self.provider == "openai":
+            if self.provider in ("openai", "groq"):
                 response = self.client.chat.completions.create(
                     model=self.model,
                     messages=[
