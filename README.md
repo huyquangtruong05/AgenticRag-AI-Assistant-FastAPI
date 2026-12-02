@@ -28,19 +28,16 @@ This version documents the changes made to the original project during local set
 
 ### Traditional RAG vs. Agentic RAG
 
-**Traditional RAG**
+**Traditional RAG**: `Query → Retrieve → Answer`
 
-```text
-Query → Retrieve → Generate Answer
-```
+**Agentic RAG**: `Query → Retrieve → Reason → Decide → Act → Answer`
 
-**Agentic RAG**
-
-```text
-Query → Retrieve → Reason → Decide → Call Tool (if needed) → Answer
-```
-
-Depending on the request, the agent can retrieve information, answer a question, send an email, or create a calendar event.
+The agent can now:
+1. **Retrieve** relevant context from your knowledge base
+2. **Reason** about whether the context is relevant to the action
+3. **Decide** if tools need to be called
+4. **Act** by executing tools (schedule meetings, send emails)
+5. **Answer** with citations and confirmation of actions taken
 
 ---
 
@@ -65,12 +62,12 @@ Depending on the request, the agent can retrieve information, answer a question,
                                       └──────┬─────┘ └────┬─────────┘
                                              │            │
                                       ┌──────▼────────────▼─────┐
-                                      │     Google OAuth 2.0   │
-                                      └────────────┬───────────┘
+                                      │     Google OAuth 2.0    │
+                                      └────────────┬────────────┘
                                                    │
-                                      ┌────────────▼───────────┐
+                                      ┌────────────▼────────────┐
                                       │ Gmail API / Calendar API│
-                                      └────────────────────────┘
+                                      └─────────────────────────┘
 
        RAG path:
        User Query → OpenAI Embedding → Supabase/pgvector → Retrieved Context
@@ -163,7 +160,7 @@ The exact contents may vary as the project evolves. Keep generated credentials a
 ### Step 1: Clone and install
 
 ```bash
-git clone https://github.com/ShenSeanChen/launch-agentic-rag.git
+git clone https://github.com/huyquangtruong05/fastapi-agentic-rag.git
 cd launch-agentic-rag
 
 # Create a virtual environment
@@ -192,7 +189,38 @@ Run project commands from the repository root (the directory containing `main.py
 4. Run the SQL in `sql/init_supabase.sql`.
 5. Confirm that the vector table and match function referenced by `app/config/database.py` are present.
 
-Keep the `service_role` key private. Do not expose it in frontend code or commit it to Git.
+Keep the `service_role` key private. Do not expose it in frontend code or commit it to Git.### Step 2: Set Up Supabase (Vector Database)
+
+#### 2.1 Create a Supabase Project
+
+1. Go to [supabase.com](https://supabase.com) and sign in
+2. Click **"New Project"**
+3. Choose a name (e.g., `agentic-rag`)
+4. Set a secure database password (save this!)
+5. Select a region close to you
+6. Click **"Create new project"** and wait for setup
+
+#### 2.2 Get Your API Keys
+
+1. In your project, go to **Settings** → **API**
+2. Copy these values:
+   - **Project URL** (e.g., `https://abc123.supabase.co`)
+   - **anon public key** (starts with `eyJ...`)
+   - **service_role key** (starts with `eyJ...`) - ⚠️ Keep this secret!
+
+#### 2.3 Initialize the Database Schema
+
+1. In Supabase, go to **SQL Editor**
+2. Click **"New Query"**
+3. Copy the contents of `sql/init_supabase.sql` and paste it
+4. Click **"Run"** to execute
+
+This creates:
+- `rag_chunks` table for storing document embeddings
+- `match_chunks` function for vector similarity search
+- Required indexes for performance
+
+---
 
 ### Step 3: Set up Groq (LLM and Tool Calling)
 
@@ -532,177 +560,152 @@ curl -X POST "http://localhost:8000/agent" \
 
 ---
 
-## 🧪 Testing Gmail and Calendar tools
+## 🔧 Adding New Tools
 
-### Test Gmail
+The architecture makes it easy to add new agent capabilities:
 
-Send a request to `/agent` asking the agent to send an email. For example:
-
-```json
-{
-  "query": "Send a test email to recipient@example.com with subject 'Agentic RAG Test' and body 'The Gmail OAuth integration is working.'",
-  "top_k": 3
-}
-```
-
-Verify all of the following:
-
-1. The response indicates the `send_email` tool was called.
-2. `tool_results` contains a successful result and Gmail message ID.
-3. The message appears in the authorized Gmail account's **Sent** folder.
-
-### Test Google Calendar
-
-Send a request such as:
-
-```json
-{
-  "query": "Create a calendar event named 'Agentic RAG Test' on 2026-12-10 from 10:00 to 10:30 AM in Asia/Ho_Chi_Minh timezone.",
-  "top_k": 3
-}
-```
-
-Verify:
-
-1. The response indicates the `create_calendar_event` tool was called.
-2. `tool_results` contains a successful result and event ID.
-3. The event appears in [Google Calendar](https://calendar.google.com/).
-4. If Google returns conference details, check the returned Meet link.
-
-A successful HTTP status alone does not prove that an action succeeded. Inspect the JSON response, `tool_calls`, `tool_results`, and the destination service.
-
----
-
-## 🔧 Troubleshooting
-
-### `ModuleNotFoundError: No module named 'app'`
-
-Run commands from the repository root, not from inside `devtools`:
-
-```bash
-cd D:\fastapi-agentic-rag
-venv\Scripts\activate.bat
-python devtools/check_groq_config.py
-```
-
-For standalone scripts under `devtools`, add the project root to `sys.path` before importing `app` modules:
+### 1. Create the Tool (`app/agents/tools/my_tool.py`)
 
 ```python
-import sys
-from pathlib import Path
+# Directory: yt-agentic-rag/app/agents/tools/my_tool.py
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(PROJECT_ROOT))
+from typing import Dict, Any
+from .base import BaseTool
+
+class MyTool(BaseTool):
+    """Description of what this tool does."""
+    
+    @property
+    def name(self) -> str:
+        return "my_tool_name"
+    
+    @property
+    def description(self) -> str:
+        return "A clear description for the LLM"
+    
+    async def execute(self, param1: str, param2: int = 10, **kwargs) -> Dict[str, Any]:
+        """Execute the tool with given parameters."""
+        # Your implementation here
+        result = do_something(param1, param2)
+        return self._success_response({"result": result})
+
+# Export singleton instance
+my_tool = MyTool()
 ```
 
-### `IndentationError`
+### 2. Register in Registry (`app/agents/tools/registry.py`)
 
-Make sure Python files have no unexpected leading indentation at module level. Run:
+```python
+from .my_tool import my_tool
+
+class ToolRegistry:
+    def _register_default_tools(self):
+        self.register(calendar_tool)
+        self.register(email_tool)
+        self.register(my_tool)  # Add your tool here
+```
+
+### 3. Add Tool Schema (`app/schemas/tool_schemas.py`)
+
+```python
+TOOL_DEFINITIONS.append({
+    "type": "function",
+    "function": {
+        "name": "my_tool_name",
+        "description": "A clear description for the LLM to understand when to use this tool",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "param1": {
+                    "type": "string",
+                    "description": "What this parameter is for"
+                },
+                "param2": {
+                    "type": "integer",
+                    "description": "Optional parameter with default"
+                }
+            },
+            "required": ["param1"]
+        }
+    }
+})
+```
+
+---
+## 🐳 Docker Deployment
+```bash
+# Build the image
+docker build -t fastapi-agentic-rag .
+
+# Run with environment variables
+docker run --name fastapi-agentic-rag -p 8080:8080 --env-file .env fastapi-agentic-rag
+```
+
+---
+
+## ☁️ Google Cloud Run Deployment
+
+### 1. Deploy the Container
+
+Deploy your Docker image to Cloud Run via the console or CLI.
+
+### 2. Set Up Service Account Secret
+
+The Google Calendar/Gmail tools require a service account JSON file. Since you can't commit credentials to git, use **Secret Manager**:
 
 ```bash
-python -m py_compile app/agents/tools/calendar_tool.py
-python -m py_compile app/agents/tools/email_tool.py
+# Create the secret from your local service account file
+gcloud secrets create service_account \
+  --data-file=credentials/service_account.json \
+  --project=YOUR_PROJECT_ID
+
+# Grant Cloud Run access to the secret
+gcloud secrets add-iam-policy-binding service_account \
+  --member="serviceAccount:YOUR_PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
+  --role="roles/secretmanager.secretAccessor" \
+  --project=YOUR_PROJECT_ID
 ```
 
-### Groq `401` / authentication error
+> 💡 Find your project number in Cloud Console → IAM & Admin → Settings
 
-- Check that `GROQ_API_KEY` is present in `.env`.
-- Make sure the key has not been revoked or copied with extra quotes/spaces.
-- Restart Uvicorn after changing `.env`.
-- Never paste the full API key into logs, screenshots, or public issues.
+### 3. Mount Secret as Volume in Cloud Run
 
-### Groq `429` / rate limit
+**Important**: The service account JSON must be mounted as a **file**, not an environment variable.
 
-The Groq free tier has model- and account-specific rate limits. Check the Groq Console usage/limits page, wait for the relevant limit window to reset, or select another currently available model that supports tool calling.
+#### Step A: Create Volume (Volumes Tab)
+1. Go to Cloud Run → Your Service → **Edit & Deploy New Revision**
+2. Go to **Volumes** tab → **Add Volume**
+3. Configure:
+   - **Volume type**: Secret
+   - **Volume name**: `secret-1`
+   - **Secret**: `service_account`
+   - **Path 1**: `service_account.json` *(just the filename, not full path!)*
+   - **Version**: `latest`
+4. Click **Done**
 
-### OpenAI embedding quota error
+#### Step B: Mount Volume (Containers Tab)
+1. Go to **Containers** tab → Click on your container
+2. Scroll to **Volume Mounts** → **Add Volume Mount**
+3. Configure:
+   - **Volume**: `secret-1`
+   - **Mount path**: `/app/credentials`
+4. Click **Done** → **Deploy**
 
-The current embedding service still uses OpenAI. A Groq chat key does not replace `OPENAI_API_KEY` for embeddings. Check the OpenAI API billing/quota for the key used by the embedding service, or complete a separate embedding-provider migration before removing the OpenAI configuration.
+This makes the secret available at `/app/credentials/service_account.json` which is exactly what the code expects.
 
-### Google OAuth token not found
+### 4. Set Environment Variables
 
-Check that:
+In Cloud Run, add these environment variables:
+- `SUPABASE_URL`
+- `SUPABASE_ANON_KEY`
+- `SUPABASE_SERVICE_ROLE_KEY`
+- `OPENAI_API_KEY`
+- `GOOGLE_CALENDAR_EMAIL` (your workspace email)
+- `GOOGLE_SERVICE_ACCOUNT_PATH=credentials/service_account.json`
 
-```text
-credentials/oauth_client_secret.json
-```
-
-exists and run:
-
-```bash
-python devtools/google_oauth_setup.py
-```
-
-### Google OAuth `invalid_grant` or revoked token
-
-The saved refresh token may have been revoked, expired, or invalidated. Remove only `credentials/token.json` (keep the OAuth client JSON), then authorize again:
-
-```bash
-python devtools/google_oauth_setup.py
-```
-
-### Gmail or Calendar `403` / insufficient permissions
-
-- Confirm the Gmail API and Google Calendar API are enabled in the selected Google Cloud project.
-- Confirm the OAuth app requested these scopes:
-
-```text
-https://www.googleapis.com/auth/gmail.send
-https://www.googleapis.com/auth/calendar.events.owned
-```
-
-- If scopes changed after `token.json` was created, remove the old token and run OAuth setup again so the user can grant the updated permissions.
-- Confirm `GOOGLE_CALENDAR_EMAIL` matches the account that completed OAuth authorization.
-
-### The API returns HTTP 200 but the response contains an error
-
-Inspect the response body. HTTP 200 from the FastAPI route does not necessarily mean the LLM completed successfully or that a Gmail/Calendar action was executed. Check `text`, `tool_calls`, `tool_results`, and the server logs.
+See [DEPLOYMENT.md](DEPLOYMENT.md) for more deployment options.
 
 ---
-
-## 🔐 Security Notes
-
-- Keep `.env`, API keys, OAuth client secrets, and `token.json` private.
-- Do not commit user OAuth tokens to Git.
-- Request only the Google OAuth scopes needed by the tools.
-- The authorized Google account can send email and create/manage events within the granted scopes. Protect the local machine and token file accordingly.
-- For a multi-user or public deployment, do not reuse one developer's Desktop OAuth token for all users. Implement an appropriate web OAuth flow, secure per-user token storage, and deployment-specific secret management first.
-
----
-
-## ☁️ Deployment Notes
-
-The OAuth flow documented here uses a **Desktop OAuth client** and a local browser callback. It is intended for local development and a single authorized Google account.
-
-Do not use the old Service Account / Domain-Wide Delegation deployment instructions with this OAuth implementation. A hosted production deployment needs a separately designed OAuth web flow (redirect URI, callback endpoint, secure token persistence, and per-user authorization as appropriate). The existing Desktop OAuth setup should not be assumed to work unchanged on Cloud Run or another headless server.
-
----
-
-## 📁 Original Project and Further Development
-
-This project is based on the Agentic RAG architecture that extends a conventional RAG pipeline with autonomous tool calling. The current local changes add Groq as the LLM provider and replace Google Service Account/DWD authentication with Google OAuth 2.0 for a personal Google account.
-
-Potential future improvement:
-
-- Migrate embeddings from OpenAI to a free-tier or local embedding model.
-- Re-embed all stored documents after changing the embedding model. Vectors from different embedding models must not be mixed, even if they have the same dimensions.
-- Add secure token persistence and a dedicated web OAuth flow before deploying for multiple users.
-
----
-
-## 🤝 Contributing
-
-1. Create a feature branch.
-2. Implement the change in the appropriate module.
-3. Add or update tests and tool schemas where needed.
-4. Run `py_compile` and relevant integration tests.
-5. Submit a pull request with setup and behavior changes documented.
-
----
-
-## 📄 License and Attribution
-
-Refer to the upstream repository's `LICENSE` file for the applicable license. Retain required copyright and attribution notices when redistributing or modifying the original project.
 
 ---
 
