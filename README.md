@@ -645,66 +645,360 @@ docker run --name fastapi-agentic-rag -p 8080:8080 --env-file .env fastapi-agent
 
 ## ☁️ Google Cloud Run Deployment
 
-### 1. Deploy the Container
+Deploy your Agentic RAG application to **Google Cloud Run** to make your FastAPI backend and chatbot accessible over the Internet.
 
-Deploy your Docker image to Cloud Run via the console or CLI.
+The deployment architecture uses:
 
-### 2. Set Up Service Account Secret
+- **Groq API** – LLM inference, agent reasoning, and tool calling.
+- **Google OAuth 2.0** – Authentication with your personal Google account.
+- **Gmail API** – Send emails from your personal Gmail account.
+- **Google Calendar API** – Create events on your personal Google Calendar.
+- **Supabase** – Store document embeddings and perform vector similarity searches.
 
-The Google Calendar/Gmail tools require a service account JSON file. Since you can't commit credentials to git, use **Secret Manager**:
+> **Important:** The current local OAuth implementation uses `InstalledAppFlow.run_local_server()`. This flow is intended for local development. Before deploying to Cloud Run, implement the Google OAuth 2.0 Web Server Flow, including an HTTPS callback endpoint and secure persistent storage for OAuth tokens.
 
-```bash
-# Create the secret from your local service account file
-gcloud secrets create service_account \
-  --data-file=credentials/service_account.json \
-  --project=YOUR_PROJECT_ID
+### 1. Deployment Prerequisites
 
-# Grant Cloud Run access to the secret
-gcloud secrets add-iam-policy-binding service_account \
-  --member="serviceAccount:YOUR_PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
-  --role="roles/secretmanager.secretAccessor" \
-  --project=YOUR_PROJECT_ID
+Before deploying, make sure you have:
+
+- A working FastAPI application running locally.
+- A valid Groq API key.
+- A configured Supabase project.
+- Gmail API and Google Calendar API enabled.
+- A Google OAuth 2.0 Web Application Client ID.
+- Google Cloud CLI (`gcloud`) installed.
+- Docker installed (optional if using Cloud Build).
+
+Useful resources:
+
+- [Google Cloud Console](https://console.cloud.google.com/)
+- [Google Cloud Run](https://console.cloud.google.com/run)
+- [Groq Console](https://console.groq.com/)
+- [Google OAuth Documentation](https://developers.google.com/identity/protocols/oauth2/web-server)
+
+### 2. Prepare Google OAuth 2.0 for Cloud Run
+
+The local Desktop OAuth flow cannot be used directly as the production authentication flow for Cloud Run.
+
+Create a separate OAuth Client for the deployed application.
+
+#### 2.1 Create a Web Application OAuth Client
+
+1. Open [Google Auth Platform](https://console.cloud.google.com/auth/clients).
+2. Select your Google Cloud project.
+3. Click **Create Client**.
+4. Choose **Web application**.
+5. Enter an application name, such as `Agentic RAG Cloud Run`.
+6. Configure the authorized redirect URI:
+
+```text
+https://YOUR_CLOUD_RUN_URL/oauth2/callback
 ```
 
-> 💡 Find your project number in Cloud Console → IAM & Admin → Settings
+Replace `YOUR_CLOUD_RUN_URL` with your actual Cloud Run service hostname.
 
-### 3. Mount Secret as Volume in Cloud Run
+The OAuth callback endpoint must be implemented in FastAPI before this flow can work.
 
-**Important**: The service account JSON must be mounted as a **file**, not an environment variable.
+#### 2.2 Implement the Web Server OAuth Flow
 
-#### Step A: Create Volume (Volumes Tab)
-1. Go to Cloud Run → Your Service → **Edit & Deploy New Revision**
-2. Go to **Volumes** tab → **Add Volume**
-3. Configure:
-   - **Volume type**: Secret
-   - **Volume name**: `secret-1`
-   - **Secret**: `service_account`
-   - **Path 1**: `service_account.json` *(just the filename, not full path!)*
-   - **Version**: `latest`
-4. Click **Done**
+The production application must provide:
 
-#### Step B: Mount Volume (Containers Tab)
-1. Go to **Containers** tab → Click on your container
-2. Scroll to **Volume Mounts** → **Add Volume Mount**
-3. Configure:
-   - **Volume**: `secret-1`
-   - **Mount path**: `/app/credentials`
-4. Click **Done** → **Deploy**
+- `/auth/google` – Redirect the user to Google's authorization page.
+- `/oauth2/callback` – Handle Google's authorization response and exchange the authorization code for tokens.
 
-This makes the secret available at `/app/credentials/service_account.json` which is exactly what the code expects.
+Request offline access so the application can refresh access tokens without requiring the user to sign in every time.
 
-### 4. Set Environment Variables
+Use the following scopes:
 
-In Cloud Run, add these environment variables:
-- `SUPABASE_URL`
-- `SUPABASE_ANON_KEY`
-- `SUPABASE_SERVICE_ROLE_KEY`
-- `OPENAI_API_KEY`
-- `GOOGLE_CALENDAR_EMAIL` (your workspace email)
-- `GOOGLE_SERVICE_ACCOUNT_PATH=credentials/service_account.json`
+```text
+https://www.googleapis.com/auth/gmail.send
+https://www.googleapis.com/auth/calendar.events.owned
+```
 
-See [DEPLOYMENT.md](DEPLOYMENT.md) for more deployment options.
+The authorized Google account will be the personal Gmail account used by the application to send emails and create calendar events.
 
+#### 2.3 Store OAuth Credentials Securely
+
+The OAuth credentials contain sensitive information:
+
+- OAuth Client ID and Client Secret.
+- Access Token.
+- Refresh Token.
+
+Never commit these credentials to GitHub.
+
+Use [Google Cloud Secret Manager](https://console.cloud.google.com/security/secret-manager) or another secure persistent storage solution.
+
+The application must be able to retrieve and refresh its Google OAuth credentials after Cloud Run instances restart or scale to zero.
+
+Do not rely on the container's local filesystem as permanent token storage.
+
+### 3. Configure Google Cloud APIs and Services
+
+Enable the required Google Cloud services:
+
+```bash
+gcloud services enable \
+  run.googleapis.com \
+  cloudbuild.googleapis.com \
+  artifactregistry.googleapis.com \
+  secretmanager.googleapis.com
+```
+
+Create a dedicated runtime service account for Cloud Run:
+
+```bash
+gcloud iam service-accounts create agentic-rag-runtime \
+  --display-name="Agentic RAG Cloud Run Runtime"
+```
+
+This service account is used to access Google Cloud resources such as Secret Manager.
+
+**It is not a Google Workspace Service Account for Gmail impersonation.**
+
+No Domain-Wide Delegation is required.
+
+Grant the runtime service account permission to access the required secrets. Prefer granting access to individual secrets rather than the entire project.
+
+Required role:
+
+```text
+roles/secretmanager.secretAccessor
+```
+
+Google Cloud Run documentation:
+
+[Configure secrets for Cloud Run services](https://cloud.google.com/run/docs/configuring/services/secrets)
+
+### 4. Configure Environment Variables and Secrets
+
+Configure the following variables in Cloud Run.
+
+#### 4.1 Application Configuration
+
+```env
+ENVIRONMENT=production
+LOG_LEVEL=INFO
+
+# AI Provider
+AI_PROVIDER=groq
+GROQ_CHAT_MODEL=openai/gpt-oss-120b
+
+# Supabase
+SUPABASE_URL=your-supabase-project-url
+SUPABASE_ANON_KEY=your-supabase-anon-key
+SUPABASE_SERVICE_ROLE_KEY=your-supabase-service-role-key
+
+# OpenAI Embedding (temporary)
+OPENAI_EMBED_MODEL=text-embedding-3-small
+
+# Google Account
+GOOGLE_CALENDAR_EMAIL=your-personal@gmail.com
+GOOGLE_CALENDAR_ID=primary
+```
+
+> **Note:** The current embedding implementation still uses OpenAI. Keep `OPENAI_API_KEY` configured until the embedding service has been migrated to another provider.
+
+#### 4.2 Store API Keys and OAuth Credentials
+
+Store the following sensitive values in Secret Manager:
+
+| Secret | Description |
+|---|---|
+| `groq-api-key` | Groq API key |
+| `openai-api-key` | OpenAI embedding API key (temporary) |
+| `google-oauth-client` | Google OAuth Web Application Client credentials |
+| `google-oauth-tokens` | Authorized Google OAuth token credentials |
+
+Example commands:
+
+```bash
+# Create Groq API key secret
+gcloud secrets create groq-api-key \
+  --replication-policy="automatic"
+
+# Add Groq API key version
+printf '%s' "$GROQ_API_KEY" | \
+  gcloud secrets versions add groq-api-key \
+  --data-file=-
+
+# Create Google OAuth client secret
+gcloud secrets create google-oauth-client \
+  --replication-policy="automatic"
+
+# Upload OAuth client credentials
+gcloud secrets versions add google-oauth-client \
+  --data-file=credentials/oauth_client_secret.json
+
+# Create Google OAuth token secret
+gcloud secrets create google-oauth-tokens \
+  --replication-policy="automatic"
+
+# Upload authorized OAuth credentials
+gcloud secrets versions add google-oauth-tokens \
+  --data-file=credentials/token.json
+```
+
+If a secret already exists, add a new version instead of creating it again.
+
+> **Important:** The OAuth token must be generated using the Web Application OAuth Client intended for the Cloud Run deployment. The example assumes the authorization process has already been completed and the token has been securely obtained.
+
+The current local `google_oauth.py` implementation reads and writes `credentials/token.json`. Before using Secret Manager, update the authentication module to load credentials from secure production storage and handle token refresh without attempting to overwrite a read-only mounted secret.
+
+### 5. Build and Push the Docker Image
+
+Select your Google Cloud project:
+
+```bash
+gcloud config set project YOUR_PROJECT_ID
+```
+
+Set your deployment region:
+
+```bash
+gcloud config set run/region asia-southeast1
+```
+
+Create an Artifact Registry repository:
+
+```bash
+gcloud artifacts repositories create agentic-rag \
+  --repository-format=docker \
+  --location=asia-southeast1 \
+  --description="Agentic RAG Docker Images"
+```
+
+Build and push the application image using Cloud Build:
+
+```bash
+gcloud builds submit \
+  --tag asia-southeast1-docker.pkg.dev/YOUR_PROJECT_ID/agentic-rag/app:latest \
+  .
+```
+
+Replace `YOUR_PROJECT_ID` with your actual Google Cloud project ID.
+
+### 6. Deploy to Cloud Run
+
+Deploy the Docker image:
+
+```bash
+gcloud run deploy fastapi-agentic-rag \
+  --image asia-southeast1-docker.pkg.dev/YOUR_PROJECT_ID/agentic-rag/app:latest \
+  --region asia-southeast1 \
+  --platform managed \
+  --service-account=agentic-rag-runtime@YOUR_PROJECT_ID.iam.gserviceaccount.com \
+  --memory=1Gi \
+  --cpu=1 \
+  --min=0 \
+  --max=2
+```
+
+Configure environment variables and Secret Manager references in the Cloud Run service configuration.
+
+Make sure the container listens on:
+
+```text
+0.0.0.0:$PORT
+```
+
+Cloud Run uses the `PORT` environment variable, which defaults to `8080`.
+
+**Security recommendation:** Do not expose the application publicly without application-level authentication and authorization. The Agent has permission to send emails and create calendar events using your personal Google account. Unauthorized users must not be allowed to invoke these tools.
+
+For a private deployment, configure Cloud Run authentication. For a public demonstration, implement application-level login, access controls, and confirmation for sensitive actions before allowing tool execution.
+
+### 7. Access Your Deployed Application
+
+After a successful deployment, Cloud Run provides an HTTPS service URL.
+
+Example:
+
+```text
+https://fastapi-agentic-rag-xxxxx.asia-southeast1.run.app
+```
+
+Available endpoints:
+
+| Endpoint | Description |
+|---|---|
+| `/` | Application root |
+| `/chat` | Agentic RAG Chat UI |
+| `/docs` | FastAPI Swagger documentation |
+| `/healthz` | Application health check |
+| `/agent` | Agent reasoning and tool calling |
+| `/answer` | Traditional RAG question answering |
+
+Open the `/chat` endpoint to interact with your deployed Agentic RAG application.
+
+### 8. Deployment Architecture
+
+```text
+                    Internet
+                       |
+                       v
+              Google Cloud Run
+                       |
+                       v
+                 FastAPI Backend
+                       |
+          +------------+------------+
+          |            |            |
+          v            v            v
+      Groq API      Supabase    Google OAuth 2.0
+      LLM/Tools    Vector DB          |
+                                     |
+                          +----------+----------+
+                          |                     |
+                          v                     v
+                      Gmail API            Calendar API
+                          |                     |
+                          v                     v
+                  Personal Gmail       Personal Google Calendar
+```
+
+### 9. Deployment Cost and Free Tier
+
+Google Cloud Run provides a free usage allowance, subject to the current pricing conditions and regional availability.
+
+For low-traffic personal projects, the free allowance may be sufficient.
+
+Recommended cost-saving settings:
+
+- Request-based billing.
+- Minimum instances: `0`.
+- Set a maximum instance count.
+- Monitor usage through Google Cloud Billing.
+- Configure budget alerts.
+
+Check the official pricing page:
+
+[Google Cloud Run Pricing](https://cloud.google.com/run/pricing)
+
+Other services, including Groq, Supabase, Secret Manager, and embedding providers, have their own pricing and usage limits.
+
+### 10. Important Security Considerations
+
+- Never commit `.env`, OAuth Client Secrets, or OAuth Token files.
+- Keep Groq and other API keys in Secret Manager.
+- Store Google Refresh Tokens in secure persistent storage.
+- Use HTTPS for OAuth redirect URIs in production.
+- Do not share one personal Google OAuth token with untrusted users.
+- Protect `/agent` from unauthorized requests.
+- Require appropriate confirmation before executing sensitive actions such as sending emails or creating calendar events.
+- Restrict Cloud Run maximum instances and monitor API usage.
+- Use the least-privilege permissions for the Cloud Run runtime identity.
+
+For more deployment details, refer to:
+
+- [Google Cloud Run Documentation](https://cloud.google.com/run/docs)
+- [Google OAuth 2.0 Web Server Flow](https://developers.google.com/identity/protocols/oauth2/web-server)
+- [Google Cloud Secret Manager](https://cloud.google.com/secret-manager/docs)
+- [Groq API Documentation](https://console.groq.com/docs)
+
+---
+
+**Note:** The deployment configuration above describes the target production architecture. The current local OAuth implementation must be adapted to the Web Server Flow and persistent token storage before deploying the Gmail and Calendar integration to Cloud Run.
 ---
 
 ---
