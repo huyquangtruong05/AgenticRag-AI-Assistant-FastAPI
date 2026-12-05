@@ -10,7 +10,11 @@ RUN groupadd --system app \
     && useradd --system --gid app --create-home app
 
 COPY requirements.txt .
-RUN python -m pip install --no-cache-dir -r requirements.txt
+RUN python -m pip install --no-cache-dir --timeout=120 --retries=5 \
+        --index-url https://download.pytorch.org/whl/cpu \
+        --extra-index-url https://pypi.org/simple \
+        "torch==2.6.0+cpu" \
+    && python -m pip install --no-cache-dir --timeout=120 --retries=5 -r requirements.txt
 
 COPY --chown=app:app main.py .
 COPY --chown=app:app app ./app
