@@ -66,7 +66,9 @@ class AgentRequest(BaseModel):
     - "Schedule a meeting with john@example.com for Tuesday at 2pm" (Tool call)
     - "Schedule a standard consultation call with John" (RAG + Tool: uses RAG to determine duration)
     
-    For multi-turn conversations, include chat_history to maintain context.
+    Tool access is based on the authenticated Supabase bearer token, not a
+    user_id field in the request body. For multi-turn conversations, include
+    chat_history to maintain context.
     """
     query: str = Field(
         ..., 
@@ -75,10 +77,6 @@ class AgentRequest(BaseModel):
     chat_history: Optional[List[ChatMessage]] = Field(
         None,
         description="Optional chat history for multi-turn conversations"
-    )
-    user_id: Optional[str] = Field(
-        None,
-        description="Optional user identifier for personalization and tracking"
     )
     top_k: Optional[int] = Field(
         6,

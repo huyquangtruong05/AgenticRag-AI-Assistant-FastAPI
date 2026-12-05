@@ -94,6 +94,12 @@
             gap: 12px;
         }
 
+        .marketplace-link {
+            color: var(--accent);
+            font-size: 13px;
+            text-decoration: none;
+        }
+
         .status {
             font-size: 12px;
             padding: 4px 8px;
@@ -527,6 +533,7 @@
             <div class="chat-header">
                 <h1>Agentic RAG Assistant</h1>
                 <div class="header-right">
+                    <a class="marketplace-link" href="/marketplace">Tools</a>
                     <span class="status" id="status">Ready</span>
                     <button class="clear-btn" onclick="clearChat()">Clear</button>
                 </div>
@@ -664,14 +671,116 @@
 
         let documents = [];
         let chatHistory = [];
+        let authConfig;
 
-        init();
+        async function getAuthConfig() {
+            if (authConfig) return authConfig;
+            const response = await fetch('/auth/config');
+            if (!response.ok) {
+                throw new Error('Could not load sign-in configuration.');
+            }
+            authConfig = await response.json();
+            return authConfig;
+        }
+
+        async function refreshAccessToken(refreshToken) {
+            const config = await getAuthConfig();
+            let supabaseUrl;
+            try {
+                supabaseUrl = new URL(config.supabase_url);
+            } catch {
+                throw new Error('The configured sign-in URL is invalid.');
+            }
+            if (
+                !['http:', 'https:'].includes(supabaseUrl.protocol) ||
+                !['', '/'].includes(supabaseUrl.pathname)
+            ) {
+                throw new Error('The configured sign-in URL must be a project base URL.');
+            }
+
+            const response = await fetch(
+                `${supabaseUrl.origin}/auth/v1/token?grant_type=refresh_token`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'apikey': config.supabase_anon_key,
+                    },
+                    body: JSON.stringify({ refresh_token: refreshToken }),
+                }
+            );
+            const data = await response.json();
+            if (!response.ok) {
+                if (response.status === 400 || response.status === 401) {
+                    clearStoredSession();
+                    throw new Error('Your sign-in session expired. Sign in again from Tools.');
+                }
+                throw new Error('Could not refresh your sign-in session. Please retry.');
+            }
+            if (!data.access_token) {
+                throw new Error('Sign-in refresh returned no access token.');
+            }
+
+            sessionStorage.setItem('supabase_access_token', data.access_token);
+            sessionStorage.setItem(
+                'supabase_refresh_token',
+                data.refresh_token || refreshToken
+            );
+            sessionStorage.setItem(
+                'supabase_expires_at',
+                String(Date.now() + (data.expires_in || 3600) * 1000)
+            );
+            return data.access_token;
+        }
+
+        async function getAccessToken(forceRefresh = false) {
+            const token = sessionStorage.getItem('supabase_access_token');
+            const expiry = Number(sessionStorage.getItem('supabase_expires_at') || 0);
+            const refreshToken = sessionStorage.getItem('supabase_refresh_token');
+            if (!forceRefresh && token && expiry > Date.now() + 60000) {
+                return token;
+            }
+            if (!refreshToken) {
+                clearStoredSession();
+                throw new Error('Your sign-in session expired. Sign in again from Tools.');
+            }
+            return refreshAccessToken(refreshToken);
+        }
+
+        async function authenticatedFetch(url, options = {}) {
+            const headers = new Headers(options.headers || {});
+            headers.set('Authorization', `Bearer ${await getAccessToken()}`);
+            let response = await fetch(url, { ...options, headers });
+            if (response.status === 401) {
+                headers.set('Authorization', `Bearer ${await getAccessToken(true)}`);
+                response = await fetch(url, { ...options, headers });
+            }
+            return response;
+        }
+
+        function clearStoredSession() {
+            sessionStorage.removeItem('supabase_access_token');
+            sessionStorage.removeItem('supabase_refresh_token');
+            sessionStorage.removeItem('supabase_expires_at');
+        }
 
         async function init() {
+            try {
+                await getAccessToken();
+            } catch (error) {
+                if (!sessionStorage.getItem('supabase_refresh_token')) {
+                    window.location.replace('/marketplace?session=expired');
+                } else {
+                    addMessage(error.message || 'Could not restore your sign-in session.', false);
+                }
+                return;
+            }
             await checkHealth();
             await loadDocuments();
             messageInput.focus();
         }
+
+        init();
 
         messageInput.addEventListener('keypress', (e) => {
             if (e.key === 'Enter') sendMessage();
@@ -743,8 +852,8 @@
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ docs: documents })
                 });
+                const data = await res.json();
                 if (res.ok) {
-                    const data = await res.json();
                     showNotification(`Updated ${data.inserted} documents`, 'success');
                     saveBtn.classList.add('success');
                     saveBtn.textContent = 'Saved!';
@@ -752,9 +861,12 @@
                         saveBtn.textContent = 'Save to Database';
                         saveBtn.classList.remove('success');
                     }, 2000);
-                } else throw new Error();
-            } catch {
-                showNotification('Failed to save', 'error');
+                } else {
+                    throw new Error(data.detail || `Request failed (${res.status})`);
+                }
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'Unknown error';
+                showNotification(`Failed to save: ${message}`, 'error');
                 saveBtn.textContent = 'Save to Database';
             }
             saveBtn.disabled = false;
@@ -821,7 +933,7 @@
             showTyping();
 
             try {
-                const res = await fetch(`${API_BASE_URL}/agent`, {
+                const res = await authenticatedFetch(`${API_BASE_URL}/agent`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({
@@ -836,17 +948,59 @@
                     const data = await res.json();
                     chatHistory.push({ role: 'assistant', content: data.text });
                     addMessage(data.text, false, data.citations || [], data.tool_calls || [], data.tool_results || []);
+                    await reviewPendingActions(data.pending_actions || []);
                 } else {
+                    if (res.status === 401) {
+                        throw new Error('Your sign-in session expired. Sign in again from Tools.');
+                    }
                     chatHistory.pop();
-                    addMessage('Something went wrong. Please try again.', false);
+                    let errorMessage = 'Something went wrong. Please try again.';
+                    try {
+                        const error = await res.json();
+                        errorMessage = error.detail || errorMessage;
+                    } catch {}
+                    addMessage(errorMessage, false);
                 }
-            } catch {
+            } catch (error) {
                 hideTyping();
                 chatHistory.pop();
-                addMessage('Cannot connect to server.', false);
+                addMessage(error.message || 'Cannot connect to server.', false);
             }
             sendBtn.disabled = false;
             messageInput.focus();
+        }
+
+        async function reviewPendingActions(actions) {
+            for (const action of actions) {
+                const argumentsText = JSON.stringify(action.arguments, null, 2);
+                const approved = window.confirm(
+                    `This action has not been performed.\n\n` +
+                    `Tool: ${action.tool_name}\n` +
+                    `Arguments:\n${argumentsText}\n\n` +
+                    `Approve this action?`
+                );
+                if (!approved) {
+                    addMessage(`${action.tool_name.replace(/_/g, ' ')} was not executed.`, false);
+                    continue;
+                }
+
+                try {
+                    const response = await authenticatedFetch(
+                        `${API_BASE_URL}/tools/confirm/${encodeURIComponent(action.confirmation_id)}`,
+                        { method: 'POST' }
+                    );
+                    const result = await response.json();
+                    if (!response.ok) throw new Error(result.detail || 'The action could not be confirmed.');
+                    addMessage(
+                        result.success
+                            ? `${action.tool_name.replace(/_/g, ' ')} completed.`
+                            : `${action.tool_name.replace(/_/g, ' ')} failed: ${result.error || 'Unknown error.'}`,
+                        false
+                    );
+                } catch (error) {
+                    addMessage(error.message || 'The action could not be confirmed.', false);
+                }
+            }
         }
     </script>
 </body>

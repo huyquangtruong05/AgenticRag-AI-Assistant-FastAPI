@@ -14,7 +14,13 @@ The agent orchestrator is what makes this "Agentic RAG" - it can:
 4. Generate responses with citations
 """
 
-from .orchestrator import agent_service
-
 __all__ = ['agent_service']
+
+
+def __getattr__(name):
+    if name == "agent_service":
+        from .orchestrator import agent_service
+
+        return agent_service
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 

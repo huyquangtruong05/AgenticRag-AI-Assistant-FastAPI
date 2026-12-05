@@ -7,13 +7,13 @@ Application Settings - Environment Variable Management.
 Loads and validates all configuration from environment variables:
 - Supabase credentials for vector database
 - OpenAI/Anthropic API keys for LLM
-- Google service account for calendar/email tools
+- Per-user Google OAuth credentials for calendar/email tools
 - Application settings (log level, environment, etc.)
 
 Uses Pydantic Settings for automatic .env file loading and validation.
 """
 
-from typing import Literal, Optional
+from typing import Literal
 from pydantic_settings import BaseSettings
 from pydantic import Field
 
@@ -24,11 +24,11 @@ class Settings(BaseSettings):
     
     Required environment variables:
     - SUPABASE_URL, SUPABASE_ANON_KEY, SUPABASE_SERVICE_ROLE_KEY
-    - OPENAI_API_KEY
+    - GROQ_API_KEY when AI_PROVIDER=groq
     
     Optional environment variables:
     - ANTHROPIC_API_KEY (for Claude support)
-    - GOOGLE_SERVICE_ACCOUNT_PATH, GOOGLE_CALENDAR_EMAIL (for tools)
+    - Google OAuth client configuration for per-user tools
     """
     
     # =========================================================================
@@ -47,10 +47,11 @@ class Settings(BaseSettings):
     )
     
     # OpenAI Configuration
-    openai_api_key: str = Field(..., env="OPENAI_API_KEY")
+    openai_api_key: str = Field(default="", env="OPENAI_API_KEY")
     openai_embed_model: str = Field(
-        default="text-embedding-3-small", 
-        env="OPENAI_EMBED_MODEL"
+        default="text-embedding-3-small",
+        env="OPENAI_EMBED_MODEL",
+        description="Legacy setting; local embeddings use multilingual E5.",
     )
     openai_chat_model: str = Field(
         default="gpt-4o", 
@@ -78,23 +79,30 @@ class Settings(BaseSettings):
     # =========================================================================
     # Google API Configuration (for Agentic Tools)
     # =========================================================================
-    # Path to Google service account JSON file
-    google_service_account_path: str = Field(
-        default="credentials/service_account.json",
-        env="GOOGLE_SERVICE_ACCOUNT_PATH"
-    )
-    
-    # Email address for Google Calendar and Gmail (domain-wide delegation)
-    # This is the email that will create calendar events and send emails
-    google_calendar_email: str = Field(
-        default="",
-        env="GOOGLE_CALENDAR_EMAIL"
-    )
-    
     # Calendar ID to create events on (use 'primary' for main calendar)
     google_calendar_id: str = Field(
         default="primary",
         env="GOOGLE_CALENDAR_ID"
+    )
+    google_oauth_client_id: str = Field(default="", env="GOOGLE_OAUTH_CLIENT_ID")
+    google_oauth_client_secret: str = Field(
+        default="", env="GOOGLE_OAUTH_CLIENT_SECRET"
+    )
+    google_oauth_redirect_uri: str = Field(
+        default="", env="GOOGLE_OAUTH_REDIRECT_URI"
+    )
+    integration_encryption_key: str = Field(
+        default="", env="INTEGRATION_ENCRYPTION_KEY"
+    )
+    google_calendar_email: str = Field(
+        default="",
+        env="GOOGLE_CALENDAR_EMAIL",
+        description="Legacy setting; per-user Google tools do not use this value.",
+    )
+    google_service_account_path: str = Field(
+        default="",
+        env="GOOGLE_SERVICE_ACCOUNT_PATH",
+        description="Legacy setting; per-user Google tools do not use this file.",
     )
     
     # =========================================================================
@@ -110,13 +118,18 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=400)  # Approximate tokens per chunk
     chunk_overlap: int = Field(default=60)  # 15% overlap between chunks
     temperature: float = Field(default=0.1)  # LLM temperature
-    embedding_dimensions: int = Field(default=1536)  # text-embedding-3-small
+    embedding_model_path: str = Field(
+        default="models/multilingual-e5-small",
+        env="EMBEDDING_MODEL_PATH",
+    )
+    embedding_dimensions: int = Field(default=384)
     
     # =========================================================================
     # Agent Configuration
     # =========================================================================
     # Maximum iterations for the agent loop to prevent infinite loops
     max_agent_iterations: int = Field(default=5)
+    max_tool_executions_per_minute: int = Field(default=10, ge=1, le=100)
     
     class Config:
         """Pydantic configuration."""

@@ -8,6 +8,7 @@ This version documents the changes made to the original project during local set
 - **OpenAI Embeddings** are still used by the current embedding service. The LLM has been moved to Groq, but the embedding migration is not complete.
 - **Google OAuth 2.0** is used to access a personal Google account. Service Account authentication and Domain-Wide Delegation are no longer used by the Gmail and Calendar tools.
 - A browser-based chat interface is available at `/chat`.
+- A Supabase-authenticated integration marketplace is available at `/marketplace`.
 
 > **Important:** The project can be run locally, but this README does not claim that every external integration or production deployment has been independently verified. Follow the verification steps below and check the API responses before relying on an action such as sending an email or creating a calendar event.
 
@@ -23,8 +24,18 @@ This version documents the changes made to the original project during local set
 | Tool Calling | Invoke registered Python tools |
 | Gmail | Send email through Gmail API using Google OAuth 2.0 |
 | Google Calendar | Create calendar events and request Google Meet conferencing details |
+| User-scoped tools | Supabase-authenticated discovery, per-user OAuth connections, and direct execution of requested Gmail/Calendar actions |
 | Multi-turn Chat | Pass chat history to the agent for context-aware follow-up questions |
 | Web Chat UI | Chat with the agent at `/chat` |
+| Tool Marketplace | Sign in, connect Google, and enable or disable tools at `/marketplace` |
+
+### User-scoped tool foundation (Priority 1)
+
+The backend derives tool identity from a verified Supabase Auth bearer token. At `/marketplace`, users enter their own email and receive a passwordless sign-in link; the app creates its internal identity on first verification, so users do not need a Supabase dashboard account or app password. A submitted `user_id` is not used to authorize tools. The dynamic registry includes a tool schema in Groq requests only when that user has a connected integration, the required OAuth scopes, and an enabled tool preference. Google credentials are encrypted with Fernet before storage and are never included in API responses or LLM context.
+
+When a signed-in user requests an email or calendar event, the enabled Gmail/Calendar tool executes immediately without a second confirmation popup. The assistant reports the outcome returned by the tool. Developer-registered tools may still require a five-minute, single-use confirmation through `/tools/confirm/{confirmation_id}`. Supabase Auth provides the email verification link and an internal user ID; users sign in with their own email, not a Google password. The browser session is kept in session storage, and the chat refreshes expiring Supabase access tokens before authenticated requests.
+
+The marketplace and tool authorization currently support Google Gmail/Calendar and developer-defined server-side tools. The catalog also shows planned providers. The custom HTTP API tool builder, OpenAPI import, and other provider OAuth flows remain future work; arbitrary user code is not accepted.
 
 ### Traditional RAG vs. Agentic RAG
 
@@ -50,20 +61,21 @@ The agent can now:
                                       │
                          ┌────────────▼─────────────┐
                          │      Agent Orchestrator  │
-                         │   Reasoning + Tool Loop  │
+                         │ User-scoped tool schemas │
                          └───────┬───────────┬──────┘
                                  │           │
                     ┌────────────▼───┐   ┌───▼────────────────┐
-                    │    Groq LLM    │   │    Tool Registry   │
-                    │ Chat + Tools   │   └───┬────────────┬───┘
-                    └────────────────┘       │            │
+                    │    Groq LLM    │   │ Tool Executor      │
+                    │ Chat + Tools   │   │ + Dynamic Registry │
+                    └────────────────┘   └───┬────────────┬───┘
                                       ┌──────▼─────┐ ┌────▼─────────┐
                                       │  Gmail Tool│ │ Calendar Tool│
                                       └──────┬─────┘ └────┬─────────┘
-                                             │            │
-                                      ┌──────▼────────────▼─────┐
-                                      │     Google OAuth 2.0    │
-                                      └────────────┬────────────┘
+                                             └──────┬─────┘
+                                      ┌────────────▼────────────┐
+                                      │ User-bound encrypted OAuth│
+                                      │ Supabase Auth + Postgres  │
+                                      └──────────────────────────┘
                                                    │
                                       ┌────────────▼────────────┐
                                       │ Gmail API / Calendar API│
@@ -81,10 +93,10 @@ The agent can now:
 | Chat completion | Groq | Uses the same configured Groq chat model |
 | Embeddings | OpenAI | Still requires a valid OpenAI API key and available API quota |
 | Vector storage/search | Supabase + pgvector | Existing vector schema is retained |
-| Email | Gmail API + Google OAuth 2.0 | Uses the Google account that authorized the app |
-| Calendar | Google Calendar API + Google OAuth 2.0 | Uses the authorized account's primary calendar by default |
+| Email | Gmail API + Google OAuth 2.0 | Uses the authenticated user's connected account |
+| Calendar | Google Calendar API + Google OAuth 2.0 | Uses the authenticated user's primary calendar by default |
 
-**Embedding migration is not included in this version.** Changing the LLM provider to Groq does not automatically move document/query embedding generation away from OpenAI. If OpenAI API quota is unavailable, RAG retrieval or document ingestion may fail even though the Groq chat endpoint itself works.
+Document and query embeddings run locally with `intfloat/multilingual-e5-small`. The model returns 384-dimensional vectors; changing the embedding model requires rebuilding vectors and keeping the Supabase `rag_chunks` column and `match_chunks` function at the same dimension.
 
 ---
 
@@ -100,16 +112,17 @@ fastapi-agentic-rag/
 │   │   ├── orchestrator.py          # Agent reasoning loop and provider selection
 │   │   └── tools/
 │   │       ├── base.py              # Base class for tools
-│   │       ├── registry.py          # Tool registration and execution
+│   │       ├── registry.py          # Developer registration and per-user discovery
+│   │       ├── executor.py          # Central validation and user-scoped execution
 │   │       ├── email_tool.py        # Gmail tool (Google OAuth 2.0)
 │   │       └── calendar_tool.py     # Calendar tool (Google OAuth 2.0)
 │   │
 │   ├── services/
 │   │   ├── rag.py                   # RAG pipeline
-│   │   ├── embedding.py             # Current OpenAI embedding service
+│   │   ├── embedding.py             # Local multilingual E5 embedding service
 │   │   ├── chat.py                  # Chat completion service (Groq/OpenAI-compatible)
 │   │   ├── chunker.py               # Text chunking utilities
-│   │   └── google_oauth.py          # Shared Google OAuth credentials/API clients
+│   │   └── google_oauth.py          # Per-user Google OAuth credentials/API clients
 │   │
 │   ├── schemas/                    # API request/response and tool schemas
 │   ├── config/
@@ -125,15 +138,14 @@ fastapi-agentic-rag/
 │   ├── test_setup.py               # General setup test (if present in your checkout)
 │   └── ...
 │
-├── credentials/
-│   ├── oauth_client_secret.json     # Downloaded Google OAuth Desktop Client JSON
-│   └── token.json                   # Generated OAuth access/refresh token
+├── credentials/                      # Legacy local setup only; runtime tokens are encrypted in Supabase
 │
 ├── sql/
 │   └── init_supabase.sql            # Supabase schema and pgvector setup
 │
 ├── static/
-│   └── chat.html                    # Browser chat interface
+│   ├── chat.html                    # Browser chat interface
+│   └── marketplace.html             # Supabase sign-in and integration controls
 │
 ├── main.py                          # Root Uvicorn entry point
 ├── requirements.txt
@@ -154,7 +166,6 @@ The exact contents may vary as the project evolves. Keep generated credentials a
 - Git.
 - A Supabase project with the required database schema.
 - A Groq API key.
-- An OpenAI API key for the current embedding implementation.
 - A Google account and a Google Cloud project for Gmail/Calendar tools.
 
 ### Step 1: Clone and install
@@ -177,6 +188,9 @@ venv\Scripts\activate.bat
 
 # Install project dependencies
 pip install -r requirements.txt
+
+# Download the public local embedding model into the Docker build context
+python -c "from huggingface_hub import snapshot_download; print(snapshot_download(repo_id='intfloat/multilingual-e5-small', local_dir='models/multilingual-e5-small'))"
 ```
 
 Run project commands from the repository root (the directory containing `main.py`). This is important for imports such as `app.config.settings` and `app.services.google_oauth`.
@@ -184,12 +198,21 @@ Run project commands from the repository root (the directory containing `main.py
 ### Step 2: Set up Supabase
 
 1. Create a project at [Supabase](https://supabase.com/).
-2. Open **Project Settings → API** and copy the Project URL and keys used by this project.
+2. Open **Project Settings → API** and copy the project URL and keys used by this project. `SUPABASE_URL` must be the project base URL (for example, `https://<project-ref>.supabase.co`), without `/rest/v1` or `/auth/v1`.
 3. Open **SQL Editor** in the Supabase dashboard.
 4. Run the SQL in `sql/init_supabase.sql`.
 5. Confirm that the vector table and match function referenced by `app/config/database.py` are present.
 
-Keep the `service_role` key private. Do not expose it in frontend code or commit it to Git.### Step 2: Set Up Supabase (Vector Database)
+Keep the `service_role` key private. Do not expose it in frontend code or commit it to Git.
+
+The local embedding model returns 384-dimensional vectors. For an existing
+database that still uses OpenAI 1536-dimensional embeddings, back it up and
+apply `sql/migrate_embeddings_to_e5_384.sql` once. The migration preserves
+chunk text and metadata but replaces old vectors. After deploying the new code,
+run `python -m devtools.reembed_existing_chunks` from the repository root to
+regenerate vectors for every stored chunk, then create the IVFFlat index using
+the statement at the end of the migration file. Do not run that migration on a
+fresh database initialized from `sql/init_supabase.sql`.
 
 #### 2.1 Create a Supabase Project
 
@@ -286,9 +309,7 @@ python devtools/test_groq.py
 
 ### Step 4: Set up Google OAuth 2.0 for Gmail and Calendar
 
-The current Gmail and Calendar tools use **Google OAuth 2.0 user credentials**. They do not use a Service Account or Domain-Wide Delegation.
-
-This lets the application act on behalf of the Google account that explicitly grants permission. Use the same personal Google account for OAuth authorization and `GOOGLE_CALENDAR_EMAIL`.
+Each application user connects their own Google account. Gmail and Calendar access tokens are encrypted before being stored in Supabase; the tools no longer read the shared `credentials/token.json` file. The API obtains the user identity from a verified Supabase Auth bearer token, never from a `user_id` in a request body.
 
 #### 4.1 Create or select a Google Cloud project
 
@@ -325,64 +346,32 @@ What these scopes allow:
 
 Only request scopes that the application needs. Do not add broad Gmail or Calendar scopes unless the code is intentionally changed to use those permissions.
 
-#### 4.4 Create an OAuth Client ID
+#### 4.4 Create a Web OAuth Client ID
 
 1. Open **Google Auth Platform → Clients** (or the OAuth client credentials page in the current console layout).
-2. Create an OAuth client with application type **Desktop app**.
-3. Give it a recognizable name, for example `Agentic RAG Desktop Client`.
-4. Download the client JSON file.
-5. Create the `credentials` directory at the project root if it does not exist.
-6. Rename the downloaded file to `oauth_client_secret.json` and place it here:
+2. Create an OAuth client with application type **Web application**.
+3. Add the exact value of `GOOGLE_OAUTH_REDIRECT_URI` to the client's authorized redirect URIs, for example `http://localhost:8000/integrations/google/callback`.
+4. Configure the matching callback URL in the Google Auth Platform.
+5. Add the client ID, secret, and callback URL to the server environment. Do not commit the client secret.
 
-```text
-credentials/oauth_client_secret.json
+Generate a Fernet key for this deployment and store it as `INTEGRATION_ENCRYPTION_KEY`:
+
+```powershell
+python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
 ```
 
-The setup script uses this local Desktop OAuth client to open a browser and receive the authorization callback.
+Keep a secure backup of this key. Existing encrypted credentials cannot be decrypted if the key is lost or changed; key rotation requires a planned re-encryption migration.
 
-#### 4.5 Authorize the Google account and create `token.json`
+#### 4.5 Connect a user's Google account
 
-The project includes `devtools/google_oauth_setup.py` for first-time authorization.
+The user must first sign in through Supabase Auth and call `POST /integrations/google/connect` with the Supabase access token. Open the returned `authorization_url` in the user's browser. Google redirects to the configured callback; the server validates a short-lived, single-use state bound to the initiating user and encrypts the returned credentials before persistence.
 
-Run from the repository root:
+The current scopes are deliberately limited to:
 
-```bash
-python devtools/google_oauth_setup.py
-```
+- `gmail.send`: send email as the connected Google user.
+- `calendar.events.owned`: manage events on calendars owned by that Google user.
 
-The script should:
-
-1. Open a browser window.
-2. Let you sign in to the intended Google account.
-3. Ask you to grant the Gmail and Calendar scopes.
-4. Receive the OAuth callback locally.
-5. Save the credentials to `credentials/token.json`.
-
-After successful authorization, the folder should contain:
-
-```text
-credentials/
-├── oauth_client_secret.json
-└── token.json
-```
-
-`token.json` contains sensitive OAuth credentials, including token information that may allow the application to refresh access. **Never commit or share this file.** If the token is revoked, deleted, or invalid, run the setup script again and authorize the account.
-
-#### 4.6 How the tools use OAuth
-
-Both tools use the shared helper in `app/services/google_oauth.py`:
-
-```python
-# Gmail API
-build_google_service("gmail", "v1")
-
-# Google Calendar API
-build_google_service("calendar", "v3")
-```
-
-The helper loads the saved user credentials and refreshes the access token when possible. Gmail sends messages as the authorized user (`userId="me"`). Calendar creates events on the configured calendar, normally `primary`.
-
-The Calendar tool uses `Asia/Ho_Chi_Minh` as its default timezone in the modified version. The event creator is the authorized Google account; the tool can add other email addresses as attendees and request Google Meet conference details.
+`GOOGLE_CALENDAR_EMAIL` and `credentials/token.json` are legacy single-user setup values and are not used by the per-user runtime tools.
 
 ### Step 5: Configure environment variables
 
@@ -404,22 +393,28 @@ GROQ_API_KEY=gsk_your_groq_api_key
 GROQ_CHAT_MODEL=openai/gpt-oss-120b
 
 # ===========================================
-# EMBEDDING PROVIDER (CURRENTLY OPENAI)
+# LOCAL EMBEDDING MODEL
 # ===========================================
-OPENAI_API_KEY=sk-your-openai-api-key
-OPENAI_EMBED_MODEL=text-embedding-3-small
+EMBEDDING_MODEL_PATH=models/multilingual-e5-small
+
+# Optional: required only when AI_PROVIDER=openai
+# OPENAI_API_KEY=sk-your-openai-api-key
 
 # ===========================================
 # GOOGLE OAUTH USER ACCOUNT
 # ===========================================
-GOOGLE_CALENDAR_EMAIL=your_personal_gmail@gmail.com
 GOOGLE_CALENDAR_ID=primary
+GOOGLE_OAUTH_CLIENT_ID=your-web-oauth-client-id
+GOOGLE_OAUTH_CLIENT_SECRET=your-web-oauth-client-secret
+GOOGLE_OAUTH_REDIRECT_URI=http://localhost:8000/integrations/google/callback
+INTEGRATION_ENCRYPTION_KEY=generate-a-unique-fernet-key-for-this-environment
 
 # ===========================================
 # APPLICATION SETTINGS
 # ===========================================
 ENVIRONMENT=development
 LOG_LEVEL=INFO
+MAX_TOOL_EXECUTIONS_PER_MINUTE=10
 ```
 
 Notes:
@@ -427,10 +422,10 @@ Notes:
 - `AI_PROVIDER=groq` selects Groq for chat completion and agent reasoning.
 - `GROQ_API_KEY` is the Groq secret key.
 - `GROQ_CHAT_MODEL` must be a model available to your Groq account and compatible with the tool-calling flow.
-- `OPENAI_API_KEY` remains necessary while `app/services/embedding.py` uses OpenAI embeddings.
-- `GOOGLE_CALENDAR_EMAIL` must be the same Google account authorized by `google_oauth_setup.py`.
-- `GOOGLE_CALENDAR_ID=primary` targets the authorized account's primary calendar.
-- The OAuth client JSON and `token.json` are file-based credentials under `credentials/`; they are not placed in `.env` by this implementation.
+- Embeddings use the local model in `EMBEDDING_MODEL_PATH`; OpenAI credentials are only needed if `AI_PROVIDER=openai`.
+- `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET`, and `GOOGLE_OAUTH_REDIRECT_URI` configure the server-side Web OAuth flow.
+- `INTEGRATION_ENCRYPTION_KEY` encrypts each user's OAuth credentials at rest. Store it as a production secret and back it up securely.
+- `GOOGLE_CALENDAR_ID=primary` targets the connected user's primary calendar.
 
 ### Step 6: Protect secrets with `.gitignore`
 
@@ -476,6 +471,7 @@ uvicorn main:app --reload --port 8000
 Open the following URLs:
 
 - **Chat UI:** [http://localhost:8000/chat](http://localhost:8000/chat)
+- **Tool Marketplace:** [http://localhost:8000/marketplace](http://localhost:8000/marketplace)
 - **API docs:** [http://localhost:8000/docs](http://localhost:8000/docs)
 - **Health check:** [http://localhost:8000/healthz](http://localhost:8000/healthz)
 
@@ -517,12 +513,25 @@ The application exposes the routes registered by `app/main.py`. The main routes 
 
 | Endpoint | Method | Description |
 |---|---|---|
+| `/` | GET | Redirect to sign-in and integration marketplace |
 | `/healthz` | GET | Health check |
 | `/tools` | GET | List registered tools |
+| `/tools/catalog` | GET | List supported integrations, including planned providers |
+| `/auth/config` | GET | Public Supabase URL and anon key for browser sign-in |
+| `/tools/connected` | GET | Authenticated user's connected integrations |
+| `/tools/available` | GET | Authenticated user's enabled tool schemas |
+| `/tools/{tool_id}/enable` | POST | Enable a connected and authorized tool |
+| `/tools/{tool_id}/disable` | POST | Disable a tool |
+| `/tools/confirm/{confirmation_id}` | POST | Confirm a short-lived pending action |
+| `/tools/executions` | GET | Authenticated user's metadata-only execution history |
+| `/integrations/google/connect` | POST | Begin per-user Google OAuth |
+| `/integrations/google/callback` | GET | Complete Google OAuth |
+| `/integrations/google/disconnect` | POST | Revoke and remove the current user's Google connection |
 | `/documents` | GET | List knowledge-base documents |
 | `/answer` | POST | RAG question answering |
 | `/agent` | POST | Agent reasoning and tool calling |
 | `/chat` | GET | Browser chat interface |
+| `/marketplace` | GET | Supabase sign-in and integration marketplace |
 | `/docs` | GET | FastAPI Swagger documentation |
 
 Check `/docs` for the exact request and response schemas in your current checkout.
@@ -557,6 +566,19 @@ curl -X POST "http://localhost:8000/agent" \
     "top_k": 3
   }'
 ```
+
+For tool access, add a valid Supabase access token:
+
+```bash
+curl -X GET "http://localhost:8000/tools/available" \
+  -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN"
+```
+
+Calling `/agent` without a bearer token remains suitable for RAG-only queries; it will not receive or execute user tools. The server ignores a `user_id` in the request body.
+
+### Apply the tool-platform database schema
+
+The SQL section marked **STEP 8: Extensible, per-user tool platform** in `sql/init_supabase.sql` creates the catalog, per-user integration/settings tables, one-time OAuth/confirmation records, audit history, rate-limit RPCs, and RLS policies. On an existing project, run only that section after the original RAG setup; do not rerun the full initialization script against an existing schema. Existing projects must also apply the marked PKCE migration (`ALTER TABLE` plus the `consume_google_oauth_state_with_verifier` function and grants) before using Google OAuth. The short-lived OAuth state now stores an encrypted PKCE verifier; after deploying this change, start a fresh Google connection.
 
 ---
 
@@ -598,38 +620,29 @@ my_tool = MyTool()
 ```python
 from .my_tool import my_tool
 
-class ToolRegistry:
-    def _register_default_tools(self):
-        self.register(calendar_tool)
-        self.register(email_tool)
-        self.register(my_tool)  # Add your tool here
-```
-
-### 3. Add Tool Schema (`app/schemas/tool_schemas.py`)
-
-```python
-TOOL_DEFINITIONS.append({
-    "type": "function",
-    "function": {
-        "name": "my_tool_name",
-        "description": "A clear description for the LLM to understand when to use this tool",
-        "parameters": {
-            "type": "object",
-            "properties": {
-                "param1": {
-                    "type": "string",
-                    "description": "What this parameter is for"
-                },
-                "param2": {
-                    "type": "integer",
-                    "description": "Optional parameter with default"
-                }
+tool_registry.register(
+    my_tool,
+    {
+        "type": "function",
+        "function": {
+            "name": "my_tool_name",
+            "description": "A concise description for the LLM.",
+            "parameters": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"param1": {"type": "string"}},
+                "required": ["param1"],
             },
-            "required": ["param1"]
-        }
-    }
-})
+        },
+    },
+    integration_id="platform",
+    requires_confirmation=False,
+)
 ```
+
+Use `integration_id="platform"` for trusted developer tools that need no external connection. Set `requires_confirmation=True` for developer tools that should wait for explicit user approval. Gmail and Calendar execute immediately after the user requests them. Users must still enable the tool in their account. The orchestrator does not need to be edited when adding a registered tool.
+
+Never load user-uploaded Python modules. Use strict schemas and keep credentials out of tool definitions and results.
 
 ---
 ## 🐳 Docker Deployment
@@ -647,63 +660,37 @@ docker run --name fastapi-agentic-rag -p 8080:8080 --env-file .env fastapi-agent
 
 ### 1. Deploy the Container
 
-Deploy your Docker image to Cloud Run via the console or CLI.
+Download the model as described in Step 1, then build and deploy the Docker
+image. The selected model files are included in the container; Cloud Run does
+not download them from Hugging Face when an instance starts.
 
-### 2. Set Up Service Account Secret
-
-The Google Calendar/Gmail tools require a service account JSON file. Since you can't commit credentials to git, use **Secret Manager**:
-
-```bash
-# Create the secret from your local service account file
-gcloud secrets create service_account \
-  --data-file=credentials/service_account.json \
-  --project=YOUR_PROJECT_ID
-
-# Grant Cloud Run access to the secret
-gcloud secrets add-iam-policy-binding service_account \
-  --member="serviceAccount:YOUR_PROJECT_NUMBER-compute@developer.gserviceaccount.com" \
-  --role="roles/secretmanager.secretAccessor" \
-  --project=YOUR_PROJECT_ID
-```
-
-> 💡 Find your project number in Cloud Console → IAM & Admin → Settings
-
-### 3. Mount Secret as Volume in Cloud Run
-
-**Important**: The service account JSON must be mounted as a **file**, not an environment variable.
-
-#### Step A: Create Volume (Volumes Tab)
-1. Go to Cloud Run → Your Service → **Edit & Deploy New Revision**
-2. Go to **Volumes** tab → **Add Volume**
-3. Configure:
-   - **Volume type**: Secret
-   - **Volume name**: `secret-1`
-   - **Secret**: `service_account`
-   - **Path 1**: `service_account.json` *(just the filename, not full path!)*
-   - **Version**: `latest`
-4. Click **Done**
-
-#### Step B: Mount Volume (Containers Tab)
-1. Go to **Containers** tab → Click on your container
-2. Scroll to **Volume Mounts** → **Add Volume Mount**
-3. Configure:
-   - **Volume**: `secret-1`
-   - **Mount path**: `/app/credentials`
-4. Click **Done** → **Deploy**
-
-This makes the secret available at `/app/credentials/service_account.json` which is exactly what the code expects.
-
-### 4. Set Environment Variables
+### 2. Set Environment Variables
 
 In Cloud Run, add these environment variables:
 - `SUPABASE_URL`
 - `SUPABASE_ANON_KEY`
 - `SUPABASE_SERVICE_ROLE_KEY`
-- `OPENAI_API_KEY`
-- `GOOGLE_CALENDAR_EMAIL` (your workspace email)
-- `GOOGLE_SERVICE_ACCOUNT_PATH=credentials/service_account.json`
+- `GROQ_API_KEY` (Secret Manager when using Groq)
+- `EMBEDDING_MODEL_PATH=/app/models/multilingual-e5-small`
+- `GOOGLE_OAUTH_CLIENT_ID`
+- `GOOGLE_OAUTH_REDIRECT_URI`
+- `GOOGLE_OAUTH_CLIENT_SECRET` (Secret Manager)
+- `INTEGRATION_ENCRYPTION_KEY` (Secret Manager; back it up securely)
+- `GOOGLE_CALENDAR_ID=primary`
 
 See [DEPLOYMENT.md](DEPLOYMENT.md) for more deployment options.
+
+The Docker build expects the downloaded model at `models/multilingual-e5-small`.
+For an existing database, back it up and run
+[`sql/migrate_embeddings_to_e5_384.sql`](sql/migrate_embeddings_to_e5_384.sql)
+once before re-embedding. It preserves chunk text and IDs but replaces the old
+1536-dimensional vectors. After deploying the new code, run
+`python -m devtools.reembed_existing_chunks` from the repository root to rebuild
+all stored vectors, then create the vector index as described in the migration
+file. Fresh database setups use the 384-dimensional schema in
+`sql/init_supabase.sql` and do not need the migration.
+
+Apply the tool-platform SQL schema as documented above and configure Supabase Auth. Each user connects their own Google account; do not mount or share a `token.json` file.
 
 ---
 

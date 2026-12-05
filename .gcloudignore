@@ -1,7 +1,16 @@
 .gcloudignore
+#!include:.gitignore
 .git
 .gitignore
 __pycache__/
 *.pyc
 .pytest_cache
-venv_yt_rag/ 
+venv_yt_rag/
+!models/
+!models/multilingual-e5-small/
+!models/multilingual-e5-small/config.json
+!models/multilingual-e5-small/model.safetensors
+!models/multilingual-e5-small/sentencepiece.bpe.model
+!models/multilingual-e5-small/special_tokens_map.json
+!models/multilingual-e5-small/tokenizer.json
+!models/multilingual-e5-small/tokenizer_config.json

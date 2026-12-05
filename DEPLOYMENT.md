@@ -14,15 +14,25 @@ SUPABASE_URL=your_supabase_url_here
 SUPABASE_ANON_KEY=your_supabase_anon_key_here  
 SUPABASE_SERVICE_ROLE_KEY=your_supabase_service_role_key_here
 
-# Required OpenAI Configuration
-OPENAI_API_KEY=your_openai_api_key_here
-OPENAI_EMBED_MODEL=text-embedding-3-small
-OPENAI_CHAT_MODEL=gpt-4o
+# Groq chat configuration
+AI_PROVIDER=groq
+GROQ_API_KEY=store_as_a_secret
+GROQ_CHAT_MODEL=openai/gpt-oss-120b
+
+# Local embedding model, included in the Docker image
+EMBEDDING_MODEL_PATH=/app/models/multilingual-e5-small
 
 # Application Configuration
-AI_PROVIDER=openai
 ENVIRONMENT=production
 LOG_LEVEL=INFO
+
+# Per-user Google OAuth and credential encryption
+GOOGLE_OAUTH_CLIENT_ID=your_web_oauth_client_id
+GOOGLE_OAUTH_CLIENT_SECRET=store_as_a_secret
+GOOGLE_OAUTH_REDIRECT_URI=https://your-service-url/integrations/google/callback
+GOOGLE_CALENDAR_ID=primary
+INTEGRATION_ENCRYPTION_KEY=store_as_a_secret
+MAX_TOOL_EXECUTIONS_PER_MINUTE=10
 ```
 
 ### 2. Deploy with Environment Variables via CLI
@@ -33,13 +43,30 @@ gcloud run deploy yt-rag \
   --platform managed \
   --region us-east1 \
   --allow-unauthenticated \
-  --set-env-vars="SUPABASE_URL=your_url,SUPABASE_ANON_KEY=your_key,SUPABASE_SERVICE_ROLE_KEY=your_service_key,OPENAI_API_KEY=your_openai_key,OPENAI_EMBED_MODEL=text-embedding-3-small,OPENAI_CHAT_MODEL=gpt-4o,AI_PROVIDER=openai,ENVIRONMENT=production,LOG_LEVEL=INFO" \
+  --set-env-vars="SUPABASE_URL=your_url,SUPABASE_ANON_KEY=your_key,AI_PROVIDER=groq,GROQ_CHAT_MODEL=openai/gpt-oss-120b,EMBEDDING_MODEL_PATH=/app/models/multilingual-e5-small,ENVIRONMENT=production,LOG_LEVEL=INFO,GOOGLE_OAUTH_CLIENT_ID=your_client_id,GOOGLE_OAUTH_REDIRECT_URI=https://your-service-url/integrations/google/callback,GOOGLE_CALENDAR_ID=primary" \
+  --set-secrets="SUPABASE_SERVICE_ROLE_KEY=supabase-service-role:latest,GROQ_API_KEY=groq-api-key:latest,GOOGLE_OAUTH_CLIENT_SECRET=google-oauth-client-secret:latest,INTEGRATION_ENCRYPTION_KEY=integration-encryption-key:latest" \
   --timeout=300 \
-  --memory=1Gi \
-  --cpu=1 \
+  --memory=2Gi \
+  --cpu=2 \
   --max-instances=10 \
   --port=8080
 ```
+
+Before building the image, download `intfloat/multilingual-e5-small` into
+`models/multilingual-e5-small` as described in the README. The Dockerfile copies
+only the model configuration, tokenizer files, and `model.safetensors` into the
+image; the duplicate PyTorch, ONNX, and OpenVINO weights are excluded. The
+`.gcloudignore` file includes only those required model files in source uploads
+while `.gitignore` keeps the downloaded model out of Git.
+
+The local model uses 384-dimensional vectors. For an existing Supabase database,
+back it up, run `sql/migrate_embeddings_to_e5_384.sql` once, deploy the new
+application, then run `python -m devtools.reembed_existing_chunks` from the
+repository root to regenerate vectors for all stored chunks. The SQL migration
+preserves chunk text and IDs but replaces old vectors. Create the IVFFlat index
+after re-embedding, as instructed at the end of the migration file. Do not run
+this migration against a fresh database initialized from the updated
+`sql/init_supabase.sql`.
 
 ### 3. Alternative: Use Cloud Console
 
@@ -90,6 +117,12 @@ curl -X POST https://your-service-url/answer \
 
 ## 🔐 Security
 
-- All environment variables should be set as secrets in production
-- Consider using Google Secret Manager for sensitive data
-- Enable authentication if needed for production use
+- Store the Supabase service-role key, Google OAuth client secret, and Fernet encryption key in Secret Manager. Never expose them to the browser or LLM.
+- The `/auth/config` endpoint exposes only the Supabase project URL and public anon key for browser sign-in. Keep the Supabase anon key constrained by correct Row Level Security policies.
+- Configure Supabase Auth email delivery (custom SMTP is recommended) and allow `http://localhost:8000/marketplace` in the Auth redirect URL settings for local testing.
+- Users enter their own email and verify a passwordless sign-in link; Supabase Auth creates the app's internal user identity on first verification. Google OAuth is a separate consent step for Gmail and Calendar.
+- Require valid user access tokens for `/tools/*` user-management routes and per-user tool execution.
+- Run the **STEP 8: Extensible, per-user tool platform** section of `sql/init_supabase.sql` once in the existing Supabase SQL Editor. It creates the marketplace tables and grants the backend service role access required by the app. Do not rerun the full initial RAG schema script on a populated database. Existing installations must also apply the marked PKCE migration block in STEP 8 (the `oauth_states` column, new state-consumption function, and grants) before connecting Google accounts.
+- Configure the exact Google Web OAuth callback URL in Google Cloud; each user connects their own account through `/integrations/google/connect`.
+- Users can sign in at `/marketplace`, connect Google, and enable tools. The `/chat` page asks for explicit approval before email sending or calendar-event creation.
+- Custom HTTP tools, SSRF protections for those tools, OpenAPI import, and non-Google provider OAuth are not implemented in this phase.

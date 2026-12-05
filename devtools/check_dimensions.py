@@ -38,8 +38,7 @@ def check_embedding_dimensions():
         
         # Get one row to check dimensions
         result = supabase.rpc('match_chunks', {
-            'query_embedding': '[0]' * 1536,  # Dummy vector
-            'match_threshold': 0.1,
+            'query_embedding': [1.0] * 384,
             'match_count': 1
         }).execute()
         

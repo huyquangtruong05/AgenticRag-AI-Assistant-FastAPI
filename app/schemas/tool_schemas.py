@@ -91,6 +91,7 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
             ),
             "parameters": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "summary": {
                         "type": "string",
@@ -141,9 +142,11 @@ TOOL_DEFINITIONS: List[Dict[str, Any]] = [
             ),
             "parameters": {
                 "type": "object",
+                "additionalProperties": False,
                 "properties": {
                     "to": {
                         "type": "string",
+                        "format": "email",
                         "description": "Recipient email address"
                     },
                     "subject": {

@@ -133,7 +133,7 @@ class BaseTool(ABC):
         Returns:
             Standardized error response dict
         """
-        logger.error(f"Tool '{self.name}' error: {error}")
+        logger.error("Tool '%s' returned an error.", self.name)
         return {
             "success": False,
             "result": None,

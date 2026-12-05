@@ -24,6 +24,10 @@ class ChatService:
         self.provider = settings.ai_provider
 
         if self.provider == "openai":
+            if not settings.openai_api_key:
+                raise ValueError(
+                    "OPENAI_API_KEY is required when AI_PROVIDER=openai."
+                )
             self.client = openai.OpenAI(
                 api_key=settings.openai_api_key
             )

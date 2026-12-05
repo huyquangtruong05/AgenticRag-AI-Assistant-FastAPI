@@ -1,0 +1,611 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tool Marketplace</title>
+    <style>
+        :root {
+            color-scheme: light dark;
+            font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+            --page: #f4f6fb;
+            --card: #fff;
+            --text: #172033;
+            --muted: #5b6578;
+            --border: #dce2ed;
+            --accent: #245cdb;
+            --good: #087c55;
+            --warn: #9a5b00;
+        }
+
+        @media (prefers-color-scheme: dark) {
+            :root {
+                --page: #111827;
+                --card: #1f2937;
+                --text: #f3f4f6;
+                --muted: #aab4c4;
+                --border: #374151;
+                --accent: #77a2ff;
+                --good: #4adea5;
+                --warn: #fbbf24;
+            }
+        }
+
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            margin: 0;
+            background: var(--page);
+            color: var(--text);
+        }
+
+        main {
+            width: min(1050px, calc(100% - 32px));
+            margin: 32px auto;
+        }
+
+        header,
+        .row {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 16px;
+        }
+
+        header {
+            margin-bottom: 24px;
+        }
+
+        h1,
+        h2,
+        h3,
+        p {
+            margin-top: 0;
+        }
+
+        h1 {
+            margin-bottom: 4px;
+            font-size: 25px;
+        }
+
+        h2 {
+            font-size: 19px;
+        }
+
+        p,
+        small {
+            color: var(--muted);
+            line-height: 1.5;
+        }
+
+        a {
+            color: var(--accent);
+        }
+
+        section,
+        article {
+            background: var(--card);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 20px;
+            margin-bottom: 16px;
+        }
+
+        .grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 16px;
+        }
+
+        .grid article {
+            min-width: 0;
+            margin: 0;
+        }
+
+        .grid article li {
+            overflow-wrap: anywhere;
+        }
+
+        label {
+            display: block;
+            margin: 12px 0 6px;
+            font-size: 14px;
+        }
+
+        input {
+            width: 100%;
+            padding: 10px 12px;
+            border: 1px solid var(--border);
+            border-radius: 7px;
+            color: var(--text);
+            background: var(--card);
+        }
+
+        button {
+            border: 0;
+            border-radius: 7px;
+            padding: 9px 13px;
+            color: white;
+            background: var(--accent);
+            cursor: pointer;
+            font-weight: 600;
+        }
+
+        button.secondary {
+            color: var(--text);
+            background: transparent;
+            border: 1px solid var(--border);
+        }
+
+        button:disabled {
+            opacity: .55;
+            cursor: not-allowed;
+        }
+
+        .actions {
+            display: flex;
+            gap: 8px;
+            flex-wrap: wrap;
+            margin-top: 14px;
+        }
+
+        .status {
+            font-size: 12px;
+            font-weight: 700;
+            color: var(--good);
+        }
+
+        .status.warn {
+            color: var(--warn);
+        }
+
+        .status.muted {
+            color: var(--muted);
+        }
+
+        .tool {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 10px;
+            padding: 10px 0;
+            border-top: 1px solid var(--border);
+        }
+
+        .notice {
+            min-height: 22px;
+            color: var(--muted);
+        }
+
+        .notice.error {
+            color: #dc2626;
+        }
+
+        .hidden {
+            display: none;
+        }
+
+        code {
+            overflow-wrap: anywhere;
+        }
+
+        @media (max-width: 600px) {
+            main {
+                width: min(100% - 20px, 1050px);
+                margin: 18px auto;
+            }
+
+            section,
+            article {
+                padding: 15px;
+            }
+
+            header {
+                align-items: flex-start;
+            }
+        }
+    </style>
+</head>
+
+<body>
+    <main>
+        <header>
+            <div>
+                <h1>Tool Marketplace</h1>
+                <p>Connect integrations and decide which tools your assistant can use.</p>
+            </div>
+            <a href="/chat">Back to chat</a>
+        </header>
+
+        <p id="notice" class="notice" role="status"></p>
+
+        <section id="signIn">
+            <h2>Sign in with your email</h2>
+            <p>Enter your email and we will send you a sign-in link. Your app profile is created automatically the first
+                time. No app password is needed.</p>
+            <p>Connecting Gmail or Calendar happens separately through Google OAuth. Never enter your Google password
+                here.</p>
+            <form id="authForm">
+                <label for="email">Email</label>
+                <input id="email" type="email" autocomplete="email" required>
+                <div class="actions">
+                    <button type="submit">Send sign-in link</button>
+                </div>
+            </form>
+        </section>
+
+        <div id="account" class="hidden">
+            <section class="row">
+                <div>
+                    <h2>Integrations</h2>
+                    <p>OAuth tokens are stored encrypted on the server and are not shown here.</p>
+                </div>
+                <div class="actions">
+                    <button id="refresh" class="secondary" type="button">Refresh</button>
+                    <button id="signOut" class="secondary" type="button">Sign out</button>
+                </div>
+            </section>
+            <div id="catalog" class="grid"></div>
+            <section>
+                <h2>Recent tool executions</h2>
+                <div id="executions">
+                    <p>Connect an integration and run an action to see history.</p>
+                </div>
+            </section>
+            <section>
+                <h2>Custom API tools</h2>
+                <p>Custom HTTP tools and OpenAPI import are not enabled in this release. User-provided code is never
+                    executed.</p>
+            </section>
+        </div>
+    </main>
+
+    <script>
+        const notice = document.getElementById('notice');
+        const signIn = document.getElementById('signIn');
+        const account = document.getElementById('account');
+        const catalogElement = document.getElementById('catalog');
+        const executionsElement = document.getElementById('executions');
+        let publicConfig;
+
+        function showNotice(message, isError = false) {
+            notice.textContent = message;
+            notice.className = isError ? 'notice error' : 'notice';
+        }
+
+        function currentAccessToken() {
+            return sessionStorage.getItem('supabase_access_token');
+        }
+
+        function supabaseBaseUrl() {
+            let url;
+            try {
+                url = new URL(publicConfig.supabase_url);
+            } catch {
+                throw new Error('SUPABASE_URL must be the base URL of your Supabase project.');
+            }
+            if (!['http:', 'https:'].includes(url.protocol) || !['', '/'].includes(url.pathname)) {
+                throw new Error(
+                    'SUPABASE_URL must be the project base URL, such as https://<project-ref>.supabase.co. ' +
+                    'Remove the /rest/v1 or /auth/v1 suffix.'
+                );
+            }
+            return url.origin;
+        }
+
+        function saveSession(data) {
+            if (!data.access_token) return false;
+            sessionStorage.setItem('supabase_access_token', data.access_token);
+            sessionStorage.setItem('supabase_refresh_token', data.refresh_token || '');
+            sessionStorage.setItem(
+                'supabase_expires_at',
+                String(Date.now() + (data.expires_in || 3600) * 1000)
+            );
+            signIn.classList.add('hidden');
+            account.classList.remove('hidden');
+            return true;
+        }
+
+        function restoreRedirectSession() {
+            const parameters = new URLSearchParams(window.location.hash.slice(1));
+            const error = parameters.get('error_description');
+            if (error) {
+                showNotice(error, true);
+                return false;
+            }
+            const accessToken = parameters.get('access_token');
+            if (!accessToken) return false;
+            saveSession({
+                access_token: accessToken,
+                refresh_token: parameters.get('refresh_token') || '',
+                expires_in: Number(parameters.get('expires_in') || 3600),
+            });
+            history.replaceState(null, document.title, `${location.pathname}${location.search}`);
+            return true;
+        }
+
+        async function supabaseAuth(path, payload) {
+            const response = await fetch(
+                `${supabaseBaseUrl()}/auth/v1/${path}`,
+                {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'apikey': publicConfig.supabase_anon_key,
+                    },
+                    body: JSON.stringify(payload),
+                }
+            );
+            const data = await response.json();
+            if (!response.ok) {
+                throw new Error(data.msg || data.message || data.error_description || 'Authentication failed.');
+            }
+            return data;
+        }
+
+        async function accessToken() {
+            let token = currentAccessToken();
+            const expiry = Number(sessionStorage.getItem('supabase_expires_at') || 0);
+            const refreshToken = sessionStorage.getItem('supabase_refresh_token');
+            if (token && expiry > Date.now() + 60000) return token;
+            if (!refreshToken) {
+                clearSession();
+                throw new Error('Your session expired. Please sign in again.');
+            }
+            const refreshed = await supabaseAuth('token?grant_type=refresh_token', {
+                refresh_token: refreshToken,
+            });
+            saveSession(refreshed);
+            token = currentAccessToken();
+            return token;
+        }
+
+        async function api(path, options = {}) {
+            const headers = new Headers(options.headers || {});
+            if (options.body !== undefined) headers.set('Content-Type', 'application/json');
+            if (options.auth !== false) {
+                headers.set('Authorization', `Bearer ${await accessToken()}`);
+            }
+            const response = await fetch(path, {
+                method: options.method || 'GET',
+                headers,
+                body: options.body === undefined ? undefined : JSON.stringify(options.body),
+            });
+            const data = response.status === 204 ? {} : await response.json();
+            if (!response.ok) {
+                throw new Error(data.detail || data.error || 'Request failed.');
+            }
+            return data;
+        }
+
+        function clearSession() {
+            sessionStorage.removeItem('supabase_access_token');
+            sessionStorage.removeItem('supabase_refresh_token');
+            sessionStorage.removeItem('supabase_expires_at');
+            account.classList.add('hidden');
+            signIn.classList.remove('hidden');
+        }
+
+        function addText(parent, tag, text, className = '') {
+            const element = document.createElement(tag);
+            element.textContent = text || '';
+            if (className) element.className = className;
+            parent.appendChild(element);
+            return element;
+        }
+
+        async function loadMarketplace() {
+            const [catalog, connected, available, executions] = await Promise.all([
+                api('/tools/catalog', { auth: false }),
+                api('/tools/connected'),
+                api('/tools/available'),
+                api('/tools/executions?limit=20'),
+            ]);
+            renderCatalog(catalog.integrations || [], connected.integrations || [], available.tools || []);
+            renderExecutions(executions.executions || []);
+        }
+
+        function renderCatalog(integrations, connections, availableTools) {
+            catalogElement.replaceChildren();
+            const connectedById = new Map(connections.map(item => [item.integration_id, item]));
+            const enabledTools = new Set(availableTools.map(tool => tool.function.name));
+
+            for (const integration of integrations) {
+                const card = document.createElement('article');
+                const connection = connectedById.get(integration.id);
+                const isConnected = connection?.status === 'connected';
+                const isPlatform = integration.id === 'platform';
+                const statusText = !integration.implemented
+                    ? 'Planned'
+                    : isPlatform
+                        ? 'Developer-defined tools'
+                        : connection?.status === 'authorization_required'
+                            ? 'Authorization required'
+                            : isConnected ? 'Connected' : 'Available';
+                addText(card, 'h2', integration.display_name);
+                addText(card, 'p', integration.description);
+                addText(card, 'p', statusText, `status${!integration.implemented || connection?.status === 'authorization_required' ? ' warn' : ''}`);
+
+                if (integration.required_scopes?.length) {
+                    addText(card, 'strong', 'Permissions requested');
+                    const list = document.createElement('ul');
+                    for (const scope of integration.required_scopes) addText(list, 'li', scope);
+                    card.appendChild(list);
+                }
+                if (integration.documentation_url) {
+                    const link = document.createElement('a');
+                    link.href = integration.documentation_url;
+                    link.target = '_blank';
+                    link.rel = 'noopener noreferrer';
+                    link.textContent = 'Integration documentation';
+                    card.appendChild(link);
+                }
+
+                if ((isConnected || isPlatform) && integration.tool_names?.length) {
+                    const toolSection = document.createElement('div');
+                    for (const toolName of integration.tool_names) {
+                        const row = document.createElement('div');
+                        row.className = 'tool';
+                        addText(row, 'span', toolName.replaceAll('_', ' ').replace(/^./, (char) => char.toUpperCase()));
+                        const enabled = enabledTools.has(toolName);
+                        const toggle = document.createElement('button');
+                        toggle.type = 'button';
+                        toggle.className = enabled ? 'secondary' : '';
+                        toggle.textContent = enabled ? 'Disable' : 'Enable';
+                        toggle.addEventListener('click', async () => {
+                            toggle.disabled = true;
+                            try {
+                                await api(`/tools/${encodeURIComponent(toolName)}/${enabled ? 'disable' : 'enable'}`, { method: 'POST' });
+                                await loadMarketplace();
+                                showNotice(`${toolName.replaceAll('_', ' ')} ${enabled ? 'disabled' : 'enabled'}.`);
+                            } catch (error) {
+                                showNotice(error.message, true);
+                                toggle.disabled = false;
+                            }
+                        });
+                        row.appendChild(toggle);
+                        toolSection.appendChild(row);
+                    }
+                    card.appendChild(toolSection);
+                }
+
+                const actions = document.createElement('div');
+                actions.className = 'actions';
+                if (integration.id === 'google' && integration.implemented && !isConnected) {
+                    const connect = document.createElement('button');
+                    connect.type = 'button';
+                    connect.textContent = connection?.status === 'authorization_required' ? 'Reconnect' : 'Connect';
+                    connect.addEventListener('click', async () => {
+                        connect.disabled = true;
+                        try {
+                            const result = await api('/integrations/google/connect', { method: 'POST' });
+                            window.location.assign(result.authorization_url);
+                        } catch (error) {
+                            showNotice(error.message, true);
+                            connect.disabled = false;
+                        }
+                    });
+                    actions.appendChild(connect);
+                } else if (integration.id === 'google' && isConnected) {
+                    const disconnect = document.createElement('button');
+                    disconnect.type = 'button';
+                    disconnect.className = 'secondary';
+                    disconnect.textContent = 'Disconnect Google';
+                    disconnect.addEventListener('click', async () => {
+                        if (!window.confirm('Disconnect this Google account from the assistant?')) return;
+                        disconnect.disabled = true;
+                        try {
+                            const result = await api('/integrations/google/disconnect', { method: 'POST' });
+                            await loadMarketplace();
+                            showNotice(result.provider_revocation === 'failed'
+                                ? 'Disconnected locally; Google could not revoke the token. Revoke it in your Google account settings.'
+                                : 'Google account disconnected.');
+                        } catch (error) {
+                            showNotice(error.message, true);
+                            disconnect.disabled = false;
+                        }
+                    });
+                    actions.appendChild(disconnect);
+                } else if (!integration.implemented) {
+                    const planned = document.createElement('button');
+                    planned.type = 'button';
+                    planned.disabled = true;
+                    planned.textContent = 'Coming soon';
+                    actions.appendChild(planned);
+                }
+                card.appendChild(actions);
+                catalogElement.appendChild(card);
+            }
+        }
+
+        function renderExecutions(executions) {
+            executionsElement.replaceChildren();
+            if (!executions.length) {
+                addText(executionsElement, 'p', 'No tool executions yet.');
+                return;
+            }
+            for (const execution of executions) {
+                const row = document.createElement('p');
+                row.textContent = `${execution.tool_name} — ${execution.status} — ${execution.created_at}`;
+                executionsElement.appendChild(row);
+            }
+        }
+
+        document.getElementById('authForm').addEventListener('submit', async event => {
+            event.preventDefault();
+            try {
+                const email = document.getElementById('email').value.trim();
+                const redirectTo = `${location.origin}/marketplace`;
+                await supabaseAuth(`otp?redirect_to=${encodeURIComponent(redirectTo)}`, {
+                    email,
+                    create_user: true,
+                });
+                showNotice(`A sign-in link was sent to ${email}. Open it to continue.`);
+            } catch (error) {
+                showNotice(error.message, true);
+            }
+        });
+
+        document.getElementById('refresh').addEventListener('click', async () => {
+            try {
+                await loadMarketplace();
+                showNotice('Marketplace refreshed.');
+            } catch (error) {
+                showNotice(error.message, true);
+            }
+        });
+
+        document.getElementById('signOut').addEventListener('click', async () => {
+            let message = 'Signed out.';
+            try {
+                const token = await accessToken();
+                await fetch(`${supabaseBaseUrl()}/auth/v1/logout`, {
+                    method: 'POST',
+                    headers: {
+                        'apikey': publicConfig.supabase_anon_key,
+                        'Authorization': `Bearer ${token}`,
+                    },
+                });
+            } catch (error) {
+                message = `Signed out locally. ${error.message}`;
+            } finally {
+                clearSession();
+                showNotice(message);
+            }
+        });
+
+        async function initialize() {
+            try {
+                const sessionExpired = (
+                    new URLSearchParams(location.search).get('session') === 'expired'
+                );
+                const response = await fetch('/auth/config');
+                if (!response.ok) throw new Error('Could not load authentication configuration.');
+                publicConfig = await response.json();
+                supabaseBaseUrl();
+                const emailVerified = restoreRedirectSession();
+                if (currentAccessToken()) {
+                    signIn.classList.add('hidden');
+                    account.classList.remove('hidden');
+                    await loadMarketplace();
+                    showNotice(new URLSearchParams(location.search).has('google')
+                        ? 'Google account connected.'
+                        : emailVerified
+                            ? 'Email verified. You are signed in.'
+                            : 'Signed in with your existing email session.');
+                } else if (sessionExpired) {
+                    showNotice('Your sign-in session expired. Enter your email to sign in again.', true);
+                }
+            } catch (error) {
+                showNotice(error.message, true);
+            }
+        }
+
+        initialize();
+    </script>
+</body>
+
+</html>

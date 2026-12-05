@@ -7,6 +7,8 @@ Handles Supabase Postgres with pgvector extension for RAG operations.
 """
 
 import logging
+import asyncio
+from datetime import datetime, timezone
 from typing import Dict, List, Any, Optional
 from supabase import create_client, Client
 from .settings import get_settings
@@ -60,47 +62,296 @@ class Database:
             raise RuntimeError("Database not connected. Call connect() first.")
         
         return self._admin_client if admin else self.supabase
+
+    async def authenticate_access_token(self, access_token: str) -> str:
+        """Validate a Supabase access token and return its trusted user ID."""
+        client = self.get_client(admin=False)
+
+        def verify_token() -> str:
+            response = client.auth.get_user(access_token)
+            user = getattr(response, "user", None)
+            user_id = getattr(user, "id", None)
+            if not user_id:
+                raise ValueError("Access token has no authenticated user.")
+            return str(user_id)
+
+        return await asyncio.to_thread(verify_token)
+
+    async def list_integration_catalog(self) -> List[Dict[str, Any]]:
+        result = self.get_client().table("integration_catalog").select("*").order(
+            "display_name"
+        ).execute()
+        return result.data or []
+
+    async def list_user_integrations(self, user_id: str) -> List[Dict[str, Any]]:
+        result = (
+            self.get_client()
+            .table("user_integrations")
+            .select("integration_id,status,scopes,account_email,created_at,updated_at")
+            .eq("user_id", user_id)
+            .execute()
+        )
+        return result.data or []
+
+    async def get_user_integration(
+        self, user_id: str, integration_id: str
+    ) -> Optional[Dict[str, Any]]:
+        result = (
+            self.get_client()
+            .table("user_integrations")
+            .select("*")
+            .eq("user_id", user_id)
+            .eq("integration_id", integration_id)
+            .limit(1)
+            .execute()
+        )
+        return result.data[0] if result.data else None
+
+    async def upsert_user_integration(
+        self, integration: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        integration = {
+            **integration,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        }
+        result = (
+            self.get_client()
+            .table("user_integrations")
+            .upsert(integration, on_conflict="user_id,integration_id")
+            .select("*")
+            .execute()
+        )
+        if not result.data:
+            raise RuntimeError("Integration connection was not saved.")
+        return result.data[0]
+
+    async def delete_user_integration(
+        self, user_id: str, integration_id: str
+    ) -> None:
+        (
+            self.get_client()
+            .table("user_integrations")
+            .delete()
+            .eq("user_id", user_id)
+            .eq("integration_id", integration_id)
+            .execute()
+        )
+
+    async def list_user_tool_settings(self, user_id: str) -> List[Dict[str, Any]]:
+        result = (
+            self.get_client()
+            .table("user_tool_settings")
+            .select("tool_name,enabled")
+            .eq("user_id", user_id)
+            .execute()
+        )
+        return result.data or []
+
+    async def is_tool_enabled(self, user_id: str, tool_name: str) -> bool:
+        result = (
+            self.get_client()
+            .table("user_tool_settings")
+            .select("enabled")
+            .eq("user_id", user_id)
+            .eq("tool_name", tool_name)
+            .limit(1)
+            .execute()
+        )
+        return bool(result.data and result.data[0].get("enabled") is True)
+
+    async def set_tool_enabled(
+        self, user_id: str, tool_name: str, enabled: bool
+    ) -> None:
+        self.get_client().table("user_tool_settings").upsert(
+            {
+                "user_id": user_id,
+                "tool_name": tool_name,
+                "enabled": enabled,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            on_conflict="user_id,tool_name",
+        ).execute()
+
+    async def create_oauth_state(
+        self,
+        state_hash: str,
+        user_id: str,
+        expires_at: str,
+        encrypted_code_verifier: str,
+    ) -> None:
+        self.get_client().table("oauth_states").insert(
+            {
+                "state_hash": state_hash,
+                "user_id": user_id,
+                "expires_at": expires_at,
+                "encrypted_code_verifier": encrypted_code_verifier,
+            }
+        ).execute()
+
+    async def consume_oauth_state(
+        self, state_hash: str
+    ) -> Optional[Dict[str, str]]:
+        result = self.get_client().rpc(
+            "consume_google_oauth_state_with_verifier",
+            {"p_state_hash": state_hash},
+        ).execute()
+        rows = result.data or []
+        if not rows or not rows[0].get("encrypted_code_verifier"):
+            return None
+        return {
+            "user_id": str(rows[0]["user_id"]),
+            "encrypted_code_verifier": rows[0]["encrypted_code_verifier"],
+        }
+
+    async def create_pending_action(
+        self,
+        user_id: str,
+        tool_name: str,
+        arguments: Dict[str, Any],
+        arguments_hash: str,
+        expires_at: str,
+    ) -> Dict[str, Any]:
+        result = (
+            self.get_client()
+            .table("pending_tool_actions")
+            .insert({
+                "user_id": user_id,
+                "tool_name": tool_name,
+                "arguments": arguments,
+                "arguments_hash": arguments_hash,
+                "expires_at": expires_at,
+            })
+            .select("id,expires_at")
+            .execute()
+        )
+        if not result.data:
+            raise RuntimeError("Could not create the pending confirmation.")
+        return {"id": result.data[0]["id"], "expires_at": result.data[0]["expires_at"]}
+
+    async def claim_pending_action(
+        self, user_id: str, confirmation_id: str
+    ) -> Optional[Dict[str, Any]]:
+        result = self.get_client().rpc(
+            "claim_pending_tool_action",
+            {"p_user_id": user_id, "p_action_id": confirmation_id},
+        ).execute()
+        rows = result.data or []
+        return rows[0] if rows else None
+
+    async def finish_pending_action(
+        self, user_id: str, confirmation_id: str, status: str
+    ) -> None:
+        result = (
+            self.get_client()
+            .table("pending_tool_actions")
+            .update({"status": status})
+            .eq("id", confirmation_id)
+            .eq("user_id", user_id)
+            .eq("status", "executing")
+            .execute()
+        )
+        if not result.data:
+            raise RuntimeError("Pending action status could not be updated.")
+
+    async def consume_tool_rate_limit(self, user_id: str, limit: int) -> bool:
+        result = self.get_client().rpc(
+            "consume_tool_rate_limit",
+            {"p_user_id": user_id, "p_limit": limit},
+        ).execute()
+        return result.data is True or result.data == [True]
+
+    async def start_tool_execution(
+        self, user_id: str, tool_name: str, integration_id: str
+    ) -> str:
+        result = (
+            self.get_client()
+            .table("tool_executions")
+            .insert({
+                "user_id": user_id,
+                "tool_name": tool_name,
+                "integration_id": integration_id,
+                "status": "started",
+            })
+            .select("id")
+            .execute()
+        )
+        if not result.data:
+            raise RuntimeError("Tool execution audit record could not be created.")
+        return str(result.data[0]["id"])
+
+    async def finish_tool_execution(
+        self,
+        user_id: str,
+        execution_id: str,
+        status: str,
+        duration_ms: int,
+        error_code: Optional[str],
+    ) -> None:
+        result = (
+            self.get_client()
+            .table("tool_executions")
+            .update(
+                {
+                    "status": status,
+                    "duration_ms": duration_ms,
+                    "error_code": error_code,
+                }
+            )
+            .eq("id", execution_id)
+            .eq("user_id", user_id)
+            .select("id")
+            .execute()
+        )
+        if not result.data:
+            raise RuntimeError("Tool execution audit record could not be updated.")
+
+    async def list_tool_executions(
+        self, user_id: str, limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        result = (
+            self.get_client()
+            .table("tool_executions")
+            .select("id,tool_name,integration_id,status,duration_ms,error_code,created_at")
+            .eq("user_id", user_id)
+            .order("created_at", desc=True)
+            .limit(limit)
+            .execute()
+        )
+        return result.data or []
     
     async def initialize_schema(self) -> None:
         """
-        Check if database schema is initialized.
+        Verify the RAG and per-user tool schema and service-role permissions.
         
         Note: The actual schema setup must be done manually in Supabase.
-        Run the SQL script: sql/init_supabase.sql in your Supabase SQL Editor.
+        Run the SQL setup and STEP 8 in sql/init_supabase.sql in your Supabase SQL Editor.
         """
         try:
             client = self.get_client(admin=True)
-            
-            # Check if the table exists and has the required structure
-            result = client.table('rag_chunks').select('id').limit(1).execute()
-            
-            if result.data is not None:
-                logger.info("Database schema is properly initialized")
-                
-                # Test the vector search function
-                try:
-                    stats_result = client.rpc('get_chunk_stats').execute()
-                    if stats_result.data:
-                        stats = stats_result.data[0]
-                        logger.info(f"Database stats: {stats['total_chunks']} chunks, {stats['unique_sources']} sources")
-                except Exception:
-                    logger.warning("get_chunk_stats function not available - some features may not work")
-                    
-            else:
-                logger.error("Database schema not initialized!")
-                logger.error(
-                    "Please run the SQL initialization script:\n"
-                    "1. Open your Supabase project dashboard\n"
-                    "2. Go to SQL Editor\n"
-                    "3. Run the script: sql/init_supabase.sql\n"
-                    "4. Restart your application"
-                )
-                
-        except Exception as e:
-            logger.error(f"Database schema check failed: {e}")
+            required_tables = {
+                "rag_chunks": "id",
+                "integration_catalog": "id",
+                "user_integrations": "integration_id",
+                "user_tool_settings": "tool_name",
+                "oauth_states": "state_hash,encrypted_code_verifier",
+                "pending_tool_actions": "id",
+                "tool_executions": "id",
+            }
+            for table, column in required_tables.items():
+                client.table(table).select(column).limit(1).execute()
+            client.rpc("get_chunk_stats").execute()
+        except Exception as exc:
             logger.error(
-                "Please ensure you've run sql/init_supabase.sql in your Supabase dashboard"
+                "Supabase schema or service-role permissions are incomplete: %s",
+                exc,
             )
+            raise RuntimeError(
+                "Supabase schema or service-role permissions are incomplete. "
+                "Apply the schema setup and STEP 8 from sql/init_supabase.sql, "
+                "then restart the application."
+            ) from exc
+
+        logger.info("RAG and per-user tool database schema is ready")
     
     async def upsert_chunks(self, chunks: List[Dict[str, Any]]) -> int:
         """

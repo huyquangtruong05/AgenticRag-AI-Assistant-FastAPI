@@ -1,0 +1,4 @@
+uvicorn main:app --reload --port 8000
+
+
+Gửi email kiểm thử đến truongquanghuy3107@gmail.com. Tiêu đề: “Agentic RAG - Email test”. Nội dung: “Đây là email kiểm thử gửi từ AI Agent. Vui lòng bỏ qua.” Chỉ gửi email này.

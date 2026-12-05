@@ -47,9 +47,14 @@ async def test_setup():
         
         # Check required environment variables
         required_vars = [
-            'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY',
-            'OPENAI_API_KEY'
+            'SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY'
         ]
+        provider_key = {
+            'openai': 'OPENAI_API_KEY',
+            'anthropic': 'ANTHROPIC_API_KEY',
+            'groq': 'GROQ_API_KEY',
+        }[settings.ai_provider]
+        required_vars.append(provider_key)
         
         missing_vars = []
         for var in required_vars:
@@ -62,8 +67,8 @@ async def test_setup():
             return False
         
         print("   ✅ Environment variables configured")
-        print(f"   📊 Using embedding model: {settings.openai_embed_model}")
-        print(f"   🤖 Using chat model: {settings.openai_chat_model}")
+        print(f"   📊 Using local embedding model: {settings.embedding_model_path}")
+        print(f"   📐 Embedding dimensions: {settings.embedding_dimensions}")
         print(f"   🔗 Using AI provider: {settings.ai_provider}")
         
         # Test 3: Database connection

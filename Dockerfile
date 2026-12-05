@@ -1,7 +1,8 @@
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    EMBEDDING_MODEL_PATH=/app/models/multilingual-e5-small
 
 WORKDIR /app
 
@@ -14,6 +15,14 @@ RUN python -m pip install --no-cache-dir -r requirements.txt
 COPY --chown=app:app main.py .
 COPY --chown=app:app app ./app
 COPY --chown=app:app static ./static
+COPY --chown=app:app \
+    models/multilingual-e5-small/config.json \
+    models/multilingual-e5-small/model.safetensors \
+    models/multilingual-e5-small/sentencepiece.bpe.model \
+    models/multilingual-e5-small/special_tokens_map.json \
+    models/multilingual-e5-small/tokenizer.json \
+    models/multilingual-e5-small/tokenizer_config.json \
+    ./models/multilingual-e5-small/
 
 USER app
 

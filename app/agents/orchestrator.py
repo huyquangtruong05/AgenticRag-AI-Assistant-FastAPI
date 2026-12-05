@@ -26,8 +26,8 @@ import anthropic
 from ..config.settings import get_settings
 from ..config.database import db
 from ..services.embedding import embedding_service
-from .tools import tool_registry
-from ..schemas.tool_schemas import TOOL_DEFINITIONS
+from .tools.registry import tool_registry
+from .tools.executor import tool_executor
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -53,6 +53,10 @@ class AgentService:
         self.provider = settings.ai_provider
         
         if self.provider == "openai":
+            if not settings.openai_api_key:
+                raise ValueError(
+                    "OPENAI_API_KEY is required when AI_PROVIDER=openai."
+                )
             self.client = openai.OpenAI(
                 api_key=settings.openai_api_key
             )
@@ -115,14 +119,22 @@ class AgentService:
         start_time = time.time()
         tool_calls_made: List[Dict[str, Any]] = []
         tool_results: List[Dict[str, Any]] = []
+        pending_actions: List[Dict[str, Any]] = []
         
         try:
+            available_tools = (
+                await tool_registry.get_available_tools(user_id)
+                if user_id
+                else []
+            )
             # Step 1: Retrieve RAG context
-            logger.info(f"Step 1: Retrieving RAG context for: '{query[:50]}...'")
+            logger.info("Step 1: Retrieving RAG context")
             rag_context = await self._get_rag_context(query, top_k)
             
             # Step 2: Build initial messages with system prompt and chat history
-            messages = self._build_initial_messages(query, rag_context, chat_history)
+            messages = self._build_initial_messages(
+                query, rag_context, chat_history, available_tools
+            )
             
             # Step 3: Agent reasoning loop
             iteration = 0
@@ -133,43 +145,70 @@ class AgentService:
                 logger.info(f"Agent iteration {iteration}/{max_iterations}")
                 
                 # Call LLM with tools
-                response = await self._call_llm_with_tools(messages)
+                response = await self._call_llm_with_tools(
+                    messages, available_tools
+                )
                 
                 # Check if model wants to call tools
                 if response.get('tool_calls'):
-                    # Execute each tool call
+                    calls = response['tool_calls']
+                    messages.append({
+                        "role": "assistant",
+                        "content": None,
+                        "tool_calls": [
+                            {
+                                "id": call["id"],
+                                "type": "function",
+                                "function": call["function"],
+                            }
+                            for call in calls
+                        ],
+                    })
+
                     for tool_call in response['tool_calls']:
                         tool_name = tool_call['function']['name']
-                        tool_args = json.loads(tool_call['function']['arguments'])
+                        try:
+                            tool_args = json.loads(
+                                tool_call['function']['arguments']
+                            )
+                        except (TypeError, json.JSONDecodeError):
+                            tool_args = None
                         
                         logger.info(f"Executing tool: {tool_name}")
                         tool_calls_made.append({
                             "tool_name": tool_name,
-                            "arguments": tool_args,
+                            "arguments": (
+                                tool_args if isinstance(tool_args, dict) else {}
+                            ),
                             "call_id": tool_call['id']
                         })
                         
                         # Execute the tool via registry
-                        result = await tool_registry.execute_tool(
-                            tool_name, 
-                            **tool_args
-                        )
+                        if not user_id:
+                            result = {
+                                "success": False,
+                                "result": None,
+                                "error": "Sign in and connect this integration to use tools.",
+                            }
+                            pending_action = None
+                        elif not isinstance(tool_args, dict):
+                            result = {
+                                "success": False,
+                                "result": None,
+                                "error": "Tool arguments must be a valid JSON object.",
+                            }
+                            pending_action = None
+                        else:
+                            result, pending_action = await tool_executor.execute_tool(
+                                user_id, tool_name, tool_args
+                            )
+                            if pending_action:
+                                pending_actions.append(pending_action)
+
                         tool_results.append({
                             "call_id": tool_call['id'],
                             "tool_name": tool_name,
                             **result
-                        })
-                        
-                        # Add assistant message with tool call
-                        # Include 'type' field required by OpenAI API
-                        messages.append({
-                            "role": "assistant",
-                            "content": None,
-                            "tool_calls": [{
-                                "id": tool_call['id'],
-                                "type": "function",
-                                "function": tool_call['function']
-                            }]
                         })
                         
                         # Add tool result message
@@ -185,6 +224,11 @@ class AgentService:
             
             # Step 4: Extract citations from response
             citations = self._extract_citations(final_response or '', rag_context)
+            if pending_actions:
+                final_response = (
+                    "The action has not been performed. Review the pending action "
+                    "details and confirm it explicitly before execution."
+                )
             
             elapsed_ms = int((time.time() - start_time) * 1000)
             
@@ -192,6 +236,7 @@ class AgentService:
                 "text": final_response or "I processed your request.",
                 "tool_calls": tool_calls_made,
                 "tool_results": tool_results,
+                "pending_actions": pending_actions,
                 "citations": citations,
                 "debug": {
                     "rag_context_used": len(rag_context) > 0,
@@ -209,6 +254,7 @@ class AgentService:
                 "text": f"I encountered an error processing your request: {str(e)}",
                 "tool_calls": tool_calls_made,
                 "tool_results": tool_results,
+                "pending_actions": pending_actions,
                 "citations": [],
                 "debug": {
                     "rag_context_used": False,
@@ -270,7 +316,8 @@ class AgentService:
         self, 
         query: str, 
         rag_context: List[Dict[str, Any]],
-        chat_history: Optional[List[Dict[str, str]]] = None
+        chat_history: Optional[List[Dict[str, str]]] = None,
+        available_tools: Optional[List[Dict[str, Any]]] = None,
     ) -> List[Dict[str, Any]]:
         """
         Build the initial message list with system prompt, chat history, and RAG context.
@@ -296,6 +343,14 @@ class AgentService:
         from datetime import datetime
         current_date = datetime.now().strftime("%Y-%m-%d")
         current_year = datetime.now().year
+        available_tool_names = [
+            item["function"]["name"] for item in (available_tools or [])
+        ]
+        tool_capabilities = (
+            ", ".join(available_tool_names)
+            if available_tool_names
+            else "No connected tools are enabled for this user."
+        )
         
         # System prompt that enables both RAG and tool use
         system_prompt = f"""You are an intelligent AI assistant with access to both a knowledge base and action tools.
@@ -309,9 +364,7 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
 
 1. **Knowledge Base (RAG)**: You have access to retrieved context from our database. Use it to answer questions about policies, procedures, scheduling rules, and other information.
 
-2. **Tools**: You can take real actions:
-   - `create_calendar_event`: Schedule meetings on Google Calendar
-   - `send_email`: Send emails via Gmail
+2. **Tools available to this user**: {tool_capabilities}
 
 ## Retrieved Context from Knowledge Base:
 {context_str}
@@ -325,20 +378,25 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
 
 2. **For action requests** (schedule meeting, send email, etc.):
    - Use the appropriate tool
+   - Execute Gmail send and Calendar event requests directly once the user has asked; do not request an extra confirmation
+   - If the required tool is not listed as available to this user, explain that it must be connected and enabled first; never pretend the action was performed
+   - If no tools are available, explain that the user must sign in and connect an integration before requesting an action
    - If RAG context contains relevant info (e.g., default meeting duration), USE IT
    - If missing required info (date, time, email), ASK the user
    - ALWAYS use the current year ({current_year}) for dates
 
 3. **After executing a tool**:
-   - Confirm the action with relevant details
+   - Report success only when the tool result has `success: true`
+   - If the tool result has `success: false`, clearly report that the action failed and do not imply it succeeded
    - Include any important information (event link, meeting time, etc.)
+   - If a result contains `confirmation_required`, state clearly that the action has NOT been performed and is awaiting user confirmation
 
 ## Important Guidelines:
 - Always check if RAG context is relevant before using it
 - Include citations [chunk_id] when referencing knowledge base information
 - For scheduling: Check context for default durations (e.g., "standard consultation = 30 minutes")
 - Be concise, professional, and helpful
-- Corporate email for sending: {settings.google_calendar_email}"""
+"""
 
         # Build messages list starting with system prompt
         messages = [{"role": "system", "content": system_prompt}]
@@ -358,7 +416,8 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
     
     async def _call_llm_with_tools(
         self, 
-        messages: List[Dict[str, Any]]
+        messages: List[Dict[str, Any]],
+        tool_definitions: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """
         Call the LLM with tool definitions.
@@ -370,9 +429,9 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
             Dict with 'content' and optional 'tool_calls'
         """
         if self.provider in ("openai", "groq"):
-            return await self._call_openai(messages)
+            return await self._call_openai(messages, tool_definitions)
         elif self.provider == "anthropic":
-            return await self._call_anthropic(messages)
+            return await self._call_anthropic(messages, tool_definitions)
         else:
             raise ValueError(
                 f"Unsupported provider: {self.provider}"
@@ -380,7 +439,8 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
     
     async def _call_openai(
         self, 
-        messages: List[Dict[str, Any]]
+        messages: List[Dict[str, Any]],
+        tool_definitions: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """
         Call OpenAI API with tool definitions.
@@ -391,13 +451,17 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
         Returns:
             Dict with 'content' and optional 'tool_calls'
         """
+        completion_options = {
+            "model": self.model,
+            "messages": messages,
+            "temperature": settings.temperature,
+            "max_tokens": 1500,
+        }
+        if tool_definitions:
+            completion_options["tools"] = tool_definitions
+            completion_options["tool_choice"] = "auto"
         response = self.client.chat.completions.create(
-            model=self.model,
-            messages=messages,
-            tools=TOOL_DEFINITIONS,
-            tool_choice="auto",
-            temperature=settings.temperature,
-            max_tokens=1500
+            **completion_options
         )
         
         message = response.choices[0].message
@@ -418,7 +482,8 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
     
     async def _call_anthropic(
         self, 
-        messages: List[Dict[str, Any]]
+        messages: List[Dict[str, Any]],
+        tool_definitions: List[Dict[str, Any]],
     ) -> Dict[str, Any]:
         """
         Call Anthropic API with tool definitions.
@@ -436,6 +501,40 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
         for msg in messages:
             if msg["role"] == "system":
                 system_content = msg["content"]
+            elif msg["role"] == "assistant" and msg.get("tool_calls"):
+                blocks = []
+                if msg.get("content"):
+                    blocks.append({"type": "text", "text": msg["content"]})
+                for tool_call in msg["tool_calls"]:
+                    blocks.append(
+                        {
+                            "type": "tool_use",
+                            "id": tool_call["id"],
+                            "name": tool_call["function"]["name"],
+                            "input": json.loads(
+                                tool_call["function"]["arguments"]
+                            ),
+                        }
+                    )
+                user_messages.append({"role": "assistant", "content": blocks})
+            elif msg["role"] == "tool":
+                tool_result = {
+                    "type": "tool_result",
+                    "tool_use_id": msg["tool_call_id"],
+                    "content": msg["content"],
+                }
+                if (
+                    user_messages
+                    and user_messages[-1]["role"] == "user"
+                    and isinstance(user_messages[-1]["content"], list)
+                    and user_messages[-1]["content"]
+                    and user_messages[-1]["content"][0].get("type") == "tool_result"
+                ):
+                    user_messages[-1]["content"].append(tool_result)
+                else:
+                    user_messages.append(
+                        {"role": "user", "content": [tool_result]}
+                    )
             else:
                 user_messages.append(msg)
         
@@ -446,17 +545,19 @@ When scheduling events, ALWAYS use the current year ({current_year}) or future d
                 "description": t["function"]["description"],
                 "input_schema": t["function"]["parameters"]
             }
-            for t in TOOL_DEFINITIONS
+            for t in tool_definitions
         ]
         
-        response = self.client.messages.create(
-            model=self.model,
-            max_tokens=1500,
-            temperature=settings.temperature,
-            system=system_content,
-            messages=user_messages,
-            tools=anthropic_tools
-        )
+        request_options = {
+            "model": self.model,
+            "max_tokens": 1500,
+            "temperature": settings.temperature,
+            "system": system_content,
+            "messages": user_messages,
+        }
+        if anthropic_tools:
+            request_options["tools"] = anthropic_tools
+        response = self.client.messages.create(**request_options)
         
         # Parse Anthropic response format
         tool_calls = []

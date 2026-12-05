@@ -84,6 +84,14 @@ class ToolResultInfo(BaseModel):
     )
 
 
+class PendingToolActionInfo(BaseModel):
+    """A short-lived, user-bound action awaiting explicit confirmation."""
+    confirmation_id: str
+    tool_name: str
+    arguments: Dict[str, Any]
+    expires_at: str
+
+
 class AgentDebugInfo(BaseModel):
     """Debug information for agent responses."""
     rag_context_used: bool = Field(
@@ -139,6 +147,10 @@ class AgentResponse(BaseModel):
     tool_results: List[ToolResultInfo] = Field(
         default_factory=list,
         description="Results from tool executions"
+    )
+    pending_actions: List[PendingToolActionInfo] = Field(
+        default_factory=list,
+        description="Actions that require explicit user confirmation before execution",
     )
     citations: List[str] = Field(
         default_factory=list,

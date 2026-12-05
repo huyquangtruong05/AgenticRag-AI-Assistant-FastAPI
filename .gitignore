@@ -1,6 +1,7 @@
 # Python virtual environment
 venv/
 venv_yt_rag/
+models/
 __pycache__/
 *.pyc
 *.pyo
@@ -8,6 +9,7 @@ __pycache__/
 
 # Environment variables
 .env
+.dd
 
 # Google API credentials (NEVER commit these!)
 credentials/*.json
