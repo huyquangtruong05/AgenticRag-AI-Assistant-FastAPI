@@ -1,44 +1,74 @@
 # Agentic RAG
 
-A FastAPI application for retrieval-augmented question answering and agent tool
-calling. It uses Supabase with pgvector for document storage and vector search,
-Groq for chat completions and tool calling, and a local multilingual embedding
-model for English and Vietnamese text.
+A FastAPI application that combines retrieval-augmented generation (RAG) with
+an AI agent that can use Google integrations. The project is designed for
+multiple app users: each user signs in with Supabase Auth and connects their
+own Google account.
 
-This guide covers running the project locally. The primary setup uses Python;
-an optional local Docker setup is included at the end.
+- **Demo:** [Watch the project demo](https://drive.google.com/file/d/14KEVHEQI9aKa-2YM5wDVf9VmKswgjen_/view?usp=sharing)
 
-## What the application uses
+## Features
 
-| Component | Service |
-|---|---|
-| API and web interface | FastAPI |
-| Chat and agent reasoning | Groq |
-| Text embeddings | Local `intfloat/multilingual-e5-small` model, 384 dimensions |
-| Vector database | Supabase Postgres with pgvector |
-| Optional email and calendar tools | Gmail API and Google Calendar API with per-user Google OAuth |
+- **RAG question answering:** retrieve relevant text chunks from Supabase
+  pgvector and ask a configured chat model to answer with context.
+- **Local multilingual embeddings:** `intfloat/multilingual-e5-small` runs on
+  the application machine and creates 384-dimensional English/Vietnamese
+  vectors.
+- **Agent tool calling:** the agent can use tools that are enabled for the
+  signed-in user.
+- **Per-user identity and integrations:** Supabase Auth supplies the verified
+  user identity; Google OAuth connects that user's own Gmail and Calendar.
+- **Encrypted Google credentials:** OAuth credentials are encrypted before
+  they are stored in Supabase.
+- **Web interfaces:** `/chat` for the assistant and `/marketplace` for sign-in,
+  Google connection, tool settings, and execution history.
+- **API documentation:** interactive FastAPI docs at `/docs`.
 
-The embedding model runs on the local machine and does not send document or
-query text to an embedding API. Chat and agent requests do call Groq and are
-subject to the model availability and usage limits of your Groq account.
+### Important data and access model
 
-## Prerequisites
+- The knowledge-base table `rag_chunks` is shared by the application; it is
+  not partitioned by app user. Documents seeded by one user are available to
+  RAG queries from other users of this deployment.
+- Google connections and tool settings are associated with the authenticated
+  Supabase user. The server validates the access token and derives the user ID
+  from it; a client-supplied `user_id` is not used as authorization.
+- Google Drive, GitHub, Slack, Notion, Trello, Jira, Discord, custom HTTP
+  tools, and OpenAPI import are listed as future/planned work, not implemented
+  integrations.
+- Built-in Gmail and Calendar tools are currently registered to execute after
+  the user requests the action and the tool is enabled. Google OAuth consent
+  grants permissions; it is separate from Supabase email sign-in.
+
+## Architecture
+
+```text
+Browser
+  ├── /marketplace: Supabase email magic-link sign-in
+  └── /chat: authenticated requests to FastAPI
+                 ├── Supabase Auth: validates user access tokens
+                 ├── Local multilingual E5 model: embeds passages and queries
+                 ├── Supabase Postgres + pgvector: shared RAG documents/search
+                 ├── Groq (default): chat completion and agent tool calling
+                 └── Per-user Google OAuth credentials: Gmail / Calendar APIs
+```
+
+The RAG flow chunks and embeds documents, stores vectors in Supabase, embeds a
+question, retrieves similar chunks, and sends the retrieved context to the
+configured chat model. E5 document embeddings use the `passage:` prefix and
+queries use `query:`. The model path is local; chat completion still uses the
+configured external AI provider (Groq by default).
+
+## Requirements
 
 - Git
 - Python 3.11 recommended
-- A Supabase project
-- A Groq API key
-- Internet access to download Python packages and the embedding model
+- A Supabase project with the project schema installed
+- A Groq API key for the default chat/agent provider
+- Internet access to install packages and download the embedding model
 
-Google Cloud credentials are only needed if you want to enable Gmail or Google
-Calendar tools. They are not needed for the basic RAG chat.
+## Local setup (Windows)
 
-## Run locally on Windows
-
-Open Command Prompt or PowerShell and run commands from the project directory.
-The examples below use Command Prompt.
-
-### 1. Get the code and install dependencies
+### 1. Clone the project and create a virtual environment
 
 ```cmd
 git clone https://github.com/huyquangtruong05/fastapi-agentic-rag.git
@@ -56,40 +86,53 @@ In PowerShell, activate the environment with:
 .\venv\Scripts\Activate.ps1
 ```
 
-If `py -3.11` is unavailable, install Python 3.11 or use the `python` command
-for an installed compatible version.
+If `py -3.11` is unavailable, install Python 3.11 or use `python` to create
+the environment with a compatible Python version.
 
 ### 2. Download the local embedding model
 
-Run this from the repository root. The model files are large, so the first
-download may take a while.
+Download `intfloat/multilingual-e5-small` into the path expected by the app:
 
 ```cmd
 python -c "from huggingface_hub import snapshot_download; snapshot_download(repo_id='intfloat/multilingual-e5-small', local_dir='models/multilingual-e5-small')"
 ```
 
-The application loads the model from `models/multilingual-e5-small` and does
-not download it when the server starts. If you have already downloaded this
-model into that directory, skip this step.
+The model files are large, so the first download can take some time. The
+application loads this local directory at inference time and does not
+automatically download model weights when the server starts. If the model is
+already present in `models\multilingual-e5-small`, skip this step.
 
-### 3. Create and configure a Supabase project
+`models/` is excluded from Git. Each developer must download the model locally.
+To store it elsewhere, set `EMBEDDING_MODEL_PATH` in `.env` to that directory.
+
+### 3. Create and initialize Supabase
 
 1. Create a project at [supabase.com](https://supabase.com/).
-2. In the Supabase dashboard, find the project URL, anon/public key, and
-   service-role key. These are used for `SUPABASE_URL`, `SUPABASE_ANON_KEY`,
-   and `SUPABASE_SERVICE_ROLE_KEY`.
-3. Open **SQL Editor**, create a query, paste the **entire**
-   [`sql/init_supabase.sql`](sql/init_supabase.sql) file, and run it.
-   This initializes the RAG tables, vector search functions, and the
-   per-user integration tables required by the application.
+2. In the Supabase dashboard, copy the **Project URL**, **anon/public key**,
+   and **service_role key**. The project URL must be the base URL, for example
+   `https://your-project-id.supabase.co`; do not append `/rest/v1` or
+   `/auth/v1`.
+3. Open **SQL Editor**, create a query, paste the complete contents of
+   [`sql/init_supabase.sql`](sql/init_supabase.sql), and run it on this fresh
+   project.
+4. Keep the service-role key private. It is for the backend only; do not put it
+   in browser code or commit it.
 
-Do not expose or commit the service-role key. Do not rerun the full
-initialization script on a database that already contains project data. For an
-existing database, follow the applicable migration comments in the SQL files;
-in particular, the embedding column, `match_chunks` function, and model must
-all use the same 384 dimensions.
+The SQL script creates the pgvector schema and 384-dimensional vector search,
+plus the per-user integrations, settings, OAuth state, and tool execution
+tables/functions. On startup, the backend checks that the required schema is
+available.
 
-### 4. Configure environment variables
+**Existing Supabase project:** do not run the full initialization script over
+an existing database. Back up the project and apply only the migration steps
+that match its current schema. If it still has 1536-dimensional embeddings,
+[`sql/migrate_embeddings_to_e5_384.sql`](sql/migrate_embeddings_to_e5_384.sql)
+is a one-time migration that replaces the old vectors; after migrating, stored
+chunks need to be re-embedded. Existing installations must also apply the
+per-user tool platform schema and the marked PKCE verifier migration in
+`sql/init_supabase.sql` if those changes have not already been applied.
+
+### 4. Configure `.env`
 
 Copy the example file and edit the copy:
 
@@ -98,7 +141,7 @@ copy .env.example .env
 notepad .env
 ```
 
-Set at least these values:
+At minimum, set the Supabase credentials, Groq key, and model path:
 
 ```env
 SUPABASE_URL=https://your-project-id.supabase.co
@@ -112,145 +155,77 @@ GROQ_CHAT_MODEL=openai/gpt-oss-120b
 EMBEDDING_MODEL_PATH=models/multilingual-e5-small
 ENVIRONMENT=development
 LOG_LEVEL=INFO
+MAX_TOOL_EXECUTIONS_PER_MINUTE=10
 ```
 
-Use the model name currently available to your Groq account if the example
-model is no longer available. Leave the Google OAuth values in `.env` blank if
-you are not setting up Gmail or Calendar. The `.env` file is ignored by Git;
-never commit it or share its secret values.
+### 5. Start the server and sign in
 
-### 5. Start the server
-
-Make sure the virtual environment is active and the terminal is at the
-repository root (the directory containing `main.py`):
+With the virtual environment active and the terminal at the repository root:
 
 ```cmd
-uvicorn main:app --reload --port 8000
+python -m uvicorn main:app --reload --port 8000
 ```
 
-Keep this terminal open while using the app. On startup, the application
-connects to Supabase and checks that the required tables and functions exist.
+Wait for `Application startup completed successfully`. Then open:
 
-Open:
+- [http://localhost:8000/marketplace](http://localhost:8000/marketplace) —
+  sign in by email and manage integrations
+- [http://localhost:8000/chat](http://localhost:8000/chat) — authenticated chat
+- [http://localhost:8000/docs](http://localhost:8000/docs) — interactive API docs
+- [http://localhost:8000/healthz](http://localhost:8000/healthz) — backend and
+  Supabase health check
 
-- Chat: [http://localhost:8000/chat](http://localhost:8000/chat)
-- Tool marketplace and sign-in: [http://localhost:8000/marketplace](http://localhost:8000/marketplace)
-- API documentation: [http://localhost:8000/docs](http://localhost:8000/docs)
-- Health check: [http://localhost:8000/healthz](http://localhost:8000/healthz)
+Sign in at `/marketplace` first; the chat page requires an active sign-in
+session and redirects to the marketplace when the session is missing or
+expired.
 
-The health check should report an `ok` status and a connected database.
+## API overview
 
-### 6. Add documents and try RAG
+Use `/docs` for exact schemas and responses.
 
-An empty `rag_chunks` table has no knowledge for the RAG system to retrieve.
-In `/chat`, use **Save to Database** to save the displayed documents. You can
-also open `/docs` and call `POST /seed`; without a document list, that endpoint
-seeds the built-in sample documents. The endpoint creates local embeddings and
-stores the text and vectors in Supabase.
+| Method | Path                               | Purpose                                                 |
+| ------ | ---------------------------------- | ------------------------------------------------------- |
+| `GET`  | `/healthz`                         | Application/database health check                       |
+| `GET`  | `/chat`                            | Browser chat interface                                  |
+| `GET`  | `/marketplace`                     | Email sign-in and integration settings                  |
+| `GET`  | `/auth/config`                     | Public Supabase URL and anon key for browser auth       |
+| `GET`  | `/documents`                       | Built-in sample documents                               |
+| `POST` | `/seed`                            | Chunk, embed, and save documents                        |
+| `POST` | `/answer`                          | RAG question answering without tool calls               |
+| `POST` | `/agent`                           | RAG plus user-authorized agent tools                    |
+| `GET`  | `/tools`                           | Built-in tool definitions                               |
+| `GET`  | `/tools/catalog`                   | Implemented and planned integration catalog             |
+| `GET`  | `/tools/connected`                 | Current user's connected integrations                   |
+| `GET`  | `/tools/available`                 | Current user's enabled and authorized tools             |
+| `POST` | `/integrations/google/connect`     | Start Google OAuth for the signed-in user               |
+| `GET`  | `/integrations/google/callback`    | Complete Google OAuth                                   |
+| `POST` | `/integrations/google/disconnect`  | Disconnect the signed-in user's Google account          |
+| `POST` | `/tools/{tool_id}/enable`          | Enable a tool for the signed-in user                    |
+| `POST` | `/tools/{tool_id}/disable`         | Disable a tool for the signed-in user                   |
+| `GET`  | `/tools/executions`                | Current user's tool execution history                   |
+| `POST` | `/tools/confirm/{confirmation_id}` | Confirm a pending action if required by its tool policy |
 
-After seeding, ask a question in `/chat` or try `POST /answer` in `/docs`.
-Seeding does not require rerunning the database SQL or the re-embedding script.
-The re-embedding script is only for rebuilding vectors for chunks already
-stored in an existing database after changing embedding models.
+`/answer` performs retrieval and generates a response only. `/agent` can also
+request tools; without a valid Supabase access token it has no user tools.
 
-If the vector index was created while `rag_chunks` was empty, rebuild it after
-the first seed in Supabase SQL Editor:
+## Project layout
 
-```sql
-DROP INDEX IF EXISTS public.rag_chunks_vec_idx;
-
-CREATE INDEX rag_chunks_vec_idx
-    ON public.rag_chunks USING ivfflat (embedding vector_cosine_ops)
-    WITH (lists = 100);
+```text
+app/
+  agents/              Agent orchestration and tool execution
+  config/              Settings and Supabase client/database operations
+  data/                Built-in sample knowledge-base documents
+  schemas/             API and tool request/response schemas
+  services/            RAG, embeddings, chat, auth, and Google OAuth
+static/
+  chat.html            Authenticated chat interface
+  marketplace.html     Supabase sign-in and per-user tool settings
+sql/
+  init_supabase.sql    Fresh database schema and tool platform
+  migrate_embeddings_to_e5_384.sql
+devtools/              Setup checks and database maintenance scripts
+tests/                 Automated tests
+main.py                Uvicorn entry point
+requirements.txt       Python dependencies
+.env.example           Local environment template
 ```
-
-This only rebuilds the search index; it does not delete or re-embed chunks.
-
-## Optional: Gmail and Google Calendar
-
-The basic RAG chat does not require Google OAuth. To enable the per-user
-Gmail and Calendar tools:
-
-1. In a Google Cloud project, enable the **Gmail API** and **Google Calendar
-   API**.
-2. Configure Google Auth Platform and create a **Web application** OAuth
-   client. Add this exact authorized redirect URI:
-   `http://localhost:8000/integrations/google/callback`
-3. In Supabase Auth URL Configuration, allow this redirect URL:
-   `http://localhost:8000/marketplace`
-4. Put the OAuth client ID and secret into `GOOGLE_OAUTH_CLIENT_ID` and
-   `GOOGLE_OAUTH_CLIENT_SECRET` in `.env`, and set:
-   `GOOGLE_OAUTH_REDIRECT_URI=http://localhost:8000/integrations/google/callback`
-5. Generate a Fernet key and set it as `INTEGRATION_ENCRYPTION_KEY`:
-
-   ```cmd
-   python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-   ```
-
-   Add these scopes to the Google OAuth consent configuration:
-   `https://www.googleapis.com/auth/gmail.send` and
-   `https://www.googleapis.com/auth/calendar.events.owned`.
-
-Keep a secure backup of the encryption key. Existing encrypted Google
-credentials cannot be decrypted if the key is lost or changed. Each user signs
-in through Supabase Auth at `/marketplace` and connects their own Google
-account. Only grant the OAuth scopes the app requires.
-
-Email sending and calendar event creation have real effects. Test with
-accounts and recipients you control.
-
-## Useful endpoints
-
-| Method and path | Purpose |
-|---|---|
-| `GET /healthz` | Check application and database connectivity |
-| `GET /chat` | Open the browser chat |
-| `GET /marketplace` | Open sign-in and integration settings |
-| `POST /seed` | Embed and save supplied or built-in sample documents |
-| `POST /answer` | Retrieve relevant chunks and answer a question |
-| `POST /agent` | Run the agent; user-scoped tools require a valid Supabase access token |
-| `GET /docs` | Explore request and response schemas |
-
-Use `/docs` for the exact request formats supported by this checkout.
-
-## Run locally with Docker (optional)
-
-Download the embedding model and create `.env` as described above, then run
-these commands from the repository root:
-
-```cmd
-docker build -t fastapi-agentic-rag .
-docker run --rm --name fastapi-agentic-rag -p 8000:8080 --env-file .env fastapi-agentic-rag
-```
-
-Open [http://localhost:8000/chat](http://localhost:8000/chat). The `--rm`
-option removes the container after it stops; data is stored in Supabase, not
-in the container.
-
-## Troubleshooting
-
-- **`ModuleNotFoundError: No module named 'app'`**: Run commands from the
-  repository root. For project scripts under `devtools`, use module form, for
-  example `python -m devtools.reembed_existing_chunks`.
-- **Embedding model directory not found**: Confirm the model was downloaded to
-  `models/multilingual-e5-small` and that `EMBEDDING_MODEL_PATH` in `.env`
-  matches.
-- **Startup says the Supabase schema or permissions are incomplete**: Confirm
-  the project URL and service-role key, then verify the required SQL schema was
-  applied. On a new Supabase project, run the full initialization script once.
-- **RAG has no useful answer**: Seed documents first and check that
-  `rag_chunks` contains rows with non-null 384-dimensional embeddings.
-- **Groq authentication, model, or rate-limit error**: Recheck `GROQ_API_KEY`,
-  confirm the configured model is available to your account, and check your
-  account's current limits.
-
-## Development tests
-
-After configuring `.env`, run from the repository root with dependencies installed:
-
-```cmd
-python -m unittest discover -s tests
-```
-
-The tests do not replace checking the Supabase schema, model files, and API
-credentials needed to run the application.

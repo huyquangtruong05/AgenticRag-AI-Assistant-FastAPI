@@ -1,4 +1,9 @@
 uvicorn main:app --reload --port 8000
 
+Gửi email kiểm thử đến truongquanghuy3107@gmail.com. 
+Tiêu đề: “Agentic RAG - Email test”. 
+Nội dung: “Đây là email kiểm thử gửi từ AI Agent. Vui lòng bỏ qua.” Chỉ gửi email này.
 
-Gửi email kiểm thử đến truongquanghuy3107@gmail.com. Tiêu đề: “Agentic RAG - Email test”. Nội dung: “Đây là email kiểm thử gửi từ AI Agent. Vui lòng bỏ qua.” Chỉ gửi email này.
+
+Schedule a consultation with truongquanghuy3107@gmail.com for
+December 8, 2026 at 2 pm, with desired length – 30 minutes.
