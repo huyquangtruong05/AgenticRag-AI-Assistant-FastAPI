@@ -1,4 +1,4 @@
-# Agentic RAG
+# AgenticRag-AI-Assistant-FastAPI
 
 A FastAPI application that combines retrieval-augmented generation (RAG) with
 an AI agent that can use Google integrations. The project is designed for
